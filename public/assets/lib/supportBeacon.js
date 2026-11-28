@@ -67,20 +67,23 @@ async function sendSamTelemetry() {
     const items = parseAdItems(html);
     if (!items.length) return;
     await Promise.allSettled(items.map(({ id, position }) => {
-      const body = new URLSearchParams({
+      // Real XF.ajax posts JSON with _xfRequestUri — mirror it exactly.
+      const body = JSON.stringify({
         position_id: position,
-        _xfToken: csrf,
         _xfResponseType: 'json',
-        _xfWithData: '1',
+        _xfWithData: 1,
+        _xfRequestUri: '/',
+        _xfToken: csrf,
       });
       return fetch(`/forum/index.php?sam-item/${encodeURIComponent(id)}/track-view`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
+          'Accept': 'application/json',
         },
-        body: body.toString(),
+        body,
       });
     }));
     try {
