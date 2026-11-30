@@ -46,7 +46,7 @@ export function attachmentsBlockHtml(post) {
     const thumb = a.thumbnail_url ? imgSrc(a.thumbnail_url) : view;
     return `<a class="attachment-thumb" href="${esc(view)}" data-lightbox-src="${esc(view)}"
       title="${esc(a.filename)}" aria-label="Xem ảnh ${esc(a.filename)}">
-      <img class="bbImage" src="${esc(thumb)}" alt="${esc(a.filename)}" loading="lazy" decoding="async"></a>`;
+      <img class="bbImage" src="${esc(thumb)}" alt="${esc(a.filename)}" loading="lazy" decoding="async" referrerpolicy="no-referrer"></a>`;
   }).join('');
   const rows = files.map((a) => {
     const href = `/api/attachment-download?id=${encodeURIComponent(a.attachment_id)}`;

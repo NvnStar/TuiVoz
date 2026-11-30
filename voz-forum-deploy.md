@@ -292,3 +292,11 @@ Triệu chứng: post chỉ hiện `Nội dung spoiler đã bị ẩn.` không c
 - Fix: match placeholder **không phụ thuộc ngôn ngữ** — leaf `<div>` text ngắn (<200 ký tự) chứa `spoiler` case-insensitive; guard thật vẫn là count-equality với số `[spoiler]` trong raw bbcode (post viết tay có chữ "spoiler" một mình không lệch count vì số div ≠ số tag spoiler).
 - Verify: post 44499707 thread 1302974 (`[SPOILER]NYKD-54[/SPOILER]`) giờ render `<details class="post-spoiler"><summary>Spoiler</summary>NYKD-54</details>` đúng như voz.vn.
 - Bump `sw.js` `tv-static-v39`→`v40` (bắt buộc vì `lib/` nằm trong CACHEABLE).
+
+### §7.12 Ảnh remote 403 trên Vercel nhưng OK trên localhost (hotlink theo Referer)
+Triệu chứng: post nhúng `[IMG]https://cdnphoto.dantri.com.vn/...` hiển thị bình thường trên `localhost:3111` nhưng trắng trên `tuivoz.vercel.app` (post 44519781 / 44519824 thread 1303691).
+- Nguyên nhân: CDN dantri chặn hotlink theo **Referer** — `curl` cùng URL: referer `https://tuivoz.vercel.app/` → **403** (content-length 0, Cloudflare), referer `http://localhost:3111/` → 200, không referer → 200. dantri whitelist đúng chữ `localhost`; `127.0.0.1`, IP LAN và domain khác đều 403 → bug chỉ lộ trên domain thật, không phải khác biệt local/Vercel về code. voz.vn không dính vì XenForo tự proxy ảnh qua `/proxy.php?image=…&hash=…`.
+- Fix: `sanitizeHtml` (`lib/bbcode.js`) gắn `referrerpolicy="no-referrer"` cho **mọi** `<img>` (kể cả unfurl) → browser không gửi Referer → CDN trả 200, vẫn load trực tiếp (không tốn băng thông proxy; `proxyImages` giữ default TẮT).
+- Cùng thuộc tính cho `ui/lightbox.js` `.lb-image` (element mới tạo nên không thừa hưởng attribute ảnh gốc), thumbnail đính kèm `ui/post.js` `attachmentsBlockHtml`, và preview ảnh trong editor `lib/editorCodec.js`.
+- Verify: mở `http://127.0.0.1:3111/...` (referer bị chặn y như Vercel) → ảnh 1920×1280 load, request không còn header `Referer`, lightbox mở đúng ảnh full. `/api/image-download` vốn không gửi Referer nên nhánh proxy đã đúng sẵn.
+- Bump `sw.js` `tv-static-v42`→`v43` (bắt buộc vì `lib/`, `ui/` nằm trong CACHEABLE).

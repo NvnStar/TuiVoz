@@ -75,7 +75,7 @@ export function editorCodeHtml(value, preview = false) {
           let style = '';
           if (size) style = `width:${size[1]}px;height:${size[2] || size[1]}px;object-fit:contain`;
           else if (width || height) style = `${width ? `width:${width[1]}px;` : ''}${height ? `height:${height[1]}px;` : ''}`;
-          return `<img${data} src="${escape(safeEditorUrl(text))}" alt="Ảnh" loading="lazy"${style ? ` style="${escape(style)}"` : ''}>`;
+          return `<img${data} src="${escape(safeEditorUrl(text))}" alt="Ảnh" loading="lazy" referrerpolicy="no-referrer"${style ? ` style="${escape(style)}"` : ''}>`;
         }
         // [ATTACH] holds an id, not a URL; resolved via the registry.
         if (tag === 'attach') {

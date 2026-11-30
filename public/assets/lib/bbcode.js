@@ -32,7 +32,7 @@ export function sanitizeHtml(html, bbcode) {
   restoreQuoteLinks(root, bbcode);
   restoreMedia(root);
   rewriteAttachmentImages(root);
-  applyImageSizes(root, bbcode);
+  prepareImages(root, bbcode);
   proxyRemoteImages(root);
   renderSmilies(root);
   return root.innerHTML;
@@ -106,9 +106,11 @@ function rewriteAttachmentImages(root) {
   }
 }
 
-function applyImageSizes(root, bbcode) {
+// Lazy/size every image; blank Referer so hotlink guards don't 403.
+function prepareImages(root, bbcode) {
   const sizes = parseBbcodeImageSizes(bbcode);
   for (const img of root.querySelectorAll('img')) {
+    img.setAttribute('referrerpolicy', 'no-referrer');
     if (img.closest('.bbCodeBlock--unfurl')) continue;
     img.classList.add('bbImage');
     // Lazy so off-screen posts don't pull multi-MB originals.

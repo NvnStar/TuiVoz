@@ -93,7 +93,7 @@ export function openLightbox(items, startIndex) {
       <button type="button" class="lb-btn lb-zoom-in" aria-label="Phóng to">+</button>
     </div>
     <button type="button" class="lb-btn lb-prev" aria-label="Ảnh trước">&#8249;</button>
-    <img class="lb-image" alt="" draggable="false">
+    <img class="lb-image" alt="" draggable="false" referrerpolicy="no-referrer">
     <button type="button" class="lb-btn lb-next" aria-label="Ảnh sau">&#8250;</button>
     <div class="lb-counter"></div>`;
   document.body.append(overlay);
