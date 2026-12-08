@@ -7,7 +7,7 @@
 - **Upstream**: voz.vn API + HTML scrape (`/p/:id/reactions`), data.voz.vn (avatar, Range), api.imgur.com, pik.vn/api/upload, v.douyin.com, Flickr oEmbed.
 - **Comments**: mọi file JS/CSS/HTML mở đầu bằng 1 dòng kdoc mô tả file (`/** … */` / `/* … */` / `<!-- … -->`; userscript đặt sau khối `==UserScript==`); mọi comment trong code đều 1 dòng ngắn (~≤10 từ) chỉ giữ "why"/gotcha, comment nói-lại-code bị xoá, divider `// foo` / `/* foo */`.
 - **Verify**: `node --check` từng file JS/MJS
-- **⚠️ BẮT BUỘC khi đổi file trong `public/assets/`** (JS/CSS/font/ảnh — đúng pattern `CACHEABLE` trong `sw.js`): bump `CACHE` version trong `public/sw.js` (`tv-static-vN` → `vN+1`) trước khi deploy. SW cache-first và chỉ dọn cache cũ khi activate version mới — quên bump = user giữ asset cũ tới tận 30+ ngày (đây chính là nguồn bug "deploy rồi mà không thấy đổi gì"). File ngoài `/assets/` (sw.js, index.html, userscript) không bị cache nên không cần bump.
+- **⚠️ BẮT BUỘC khi đổi file trong `public/assets/`** (JS/CSS/font/ảnh — đúng pattern `CACHEABLE` trong `sw.js`): bump `CACHE` version trong `public/sw.js` (`tv-static-vN` → `vN+1`) trước khi deploy. SW cache-first và chỉ dọn cache cũ khi activate version mới — quên bump = user giữ asset cũ tới tận 30+ ngày (đây chính là nguồn bug "deploy rồi mà không thấy đổi gì"). SW cache **mọi** file `/assets/` (cache-first, miss → `fetch` `cache:'no-cache'`); `app.js` khi `controllerchange` (SW mới tiếp quản) gọi `reloadOnNextNav()` → lần chuyển trang kế tiếp (`navigate`/popstate) tải lại trang để code khớp cache mới (§7.16). File ngoài `/assets/` (sw.js, index.html, userscript) không bị cache nên không cần bump.
 
 ## Cấu trúc thư mục
 
@@ -57,7 +57,7 @@ TuiVoz/
 |---|---|
 | `dom.js` | Handle DOM gốc + `state` toàn cục (`me`, `loggedIn`, `reactions`, `activeNav`, `breadcrumbs`); `newNav`/`navToken` chống render trễ (§7.13). |
 | `router.js` | History router: tách `page-N`, dispatch view, redirect `/p/:id` và `/t/:id/unread`, `?post=<id>` → `/t/<slug>.<id>/page-N/#post-<id>` (`postLocation`, §7.1). Views lazy `await import()` trừ forum/thread (§7.6). Mỗi lần route gọi `newNav()` (§7.13). |
-| `nav.js` | `navigate()` không reload; lưu/khôi phục scroll per history entry; `keepCurrentScroll`/`keepScroll` cho anchor. |
+| `nav.js` | `navigate()` không reload (trừ khi SW mới vừa tiếp quản — `reloadOnNextNav`, §7.16); lưu/khôi phục scroll per history entry; `keepCurrentScroll`/`keepScroll` cho anchor. |
 | `paths.js` | Path chuẩn SEO: `threadPath`, `forumPath`, `userPath`, `dmPath`, `withPage`, `postPage`/`postPath` → `/t/<slug>.<id>/page-N/#post-<id>`. |
 | `icons.js` | SVG icon inline dạng hàm. |
 | `utils.js` | `esc`, `num` (K/M), `timeAgo`, `fullDate`, `postDate`, `joinDate`. |
@@ -109,7 +109,7 @@ TuiVoz/
 | `lightbox.js` | Overlay xem ảnh: capture-click trên `.message-userContent`, gallery DOM order, nút zoom `−`/`+` (×1.5, max ×6), wheel/double-click/drag-pan; **chỉ đóng bằng ✕/Esc**. |
 | `threadRow.js` | Row chủ đề/kết quả; `threadRow`/`postRow`/`member*Row` nhận `perPage` + `extraClass`/`extraStyle` + link qua `postPath`. |
 | `inlineEdit.js`, `reactions.js`, `postNumberPopup.js`, `memberTooltip.js`, `threadModeration.js`, `imageResizer.js`, `titleHold.js` | Sửa tại chỗ; reaction bar + strip người thả (strip chỉ render khi `reactorNames` bật; tắt → bấm `.reaction-count` trên nút reaction mở modal `.modal--reactors` list đầy đủ giống voz, listener capture-phase chạy trước react handler — avatar scrape từ `img.avatar` trong HTML `/p/:id/reactions`, `data-member-id` wire `memberTooltip` hover/tap; click tên trong modal đóng modal + đi tới profile); popup permalink #post; hover card member; mod tools; overlay kéo-resize ảnh trong editor; nhấn giữ tiêu đề. |
-| `forumNodes.js`, `headerMenus.js`, `unreadCounts.js`, `chrome.js`, `chromeAutoHide.js`, `infiniteScroll.js`, `pagination.js`, `theme.js`, `modal.js`, `feedback.js`, `title.js`, `session.js`, `alertMarkup.js` | Cây node; dropdown header; badge đỏ; header/breadcrumb/menu + nav shortcuts; auto-hide khi cuộn (REVEAL_THRESHOLD 8px); infinite scroll 3 chế độ; phân trang + `wirePageJump`/`updatePager`; theme/scale biến CSS; modal/toast/errorBox; `document.title`; `loadSession`/`requireLogin`; markup thông báo. |
+| `forumNodes.js`, `headerMenus.js`, `unreadCounts.js`, `chrome.js`, `chromeAutoHide.js`, `infiniteScroll.js`, `pagination.js`, `theme.js`, `modal.js`, `feedback.js`, `title.js`, `session.js`, `alertMarkup.js` | Cây node; dropdown header; badge đỏ; header/breadcrumb/menu + nav shortcuts; auto-hide khi cuộn (ẩn khi xuống ≥8px, hiện khi kéo lên ≥60px — §7.15); infinite scroll 3 chế độ; phân trang + `wirePageJump`/`updatePager`; theme/scale biến CSS; modal/toast/errorBox; `document.title`; `loadSession`/`requireLogin`; markup thông báo. |
 
 ### `views/`
 
@@ -304,3 +304,20 @@ Triệu chứng: post nhúng `[IMG]https://cdnphoto.dantri.com.vn/...` hiển th
 Triệu chứng: bấm thread A rồi B ngay; API của A về sau → `app.innerHTML` hiện A dưới URL B (signals cũng gửi nhầm thread).
 - `core/dom.js`: `newNav()` (router gọi mỗi lần route) + `navToken()`; mọi view `const live = navToken()` sau `loading()`, `if (!live()) return;` ngay sau await chính, catch chỉ vẽ `errorBox` khi `live()`. `viewHome` thay check `location.pathname === '/'` bằng `live()`.
 - Gotcha: view mới có `await` trước khi ghi `app` phải theo đúng pattern này. Xoá `assets/app.css` + `assets/css/app.css` (bundle chết, không ai tham chiếu). Bump `tv-static-v43`→`v44`.
+
+### §7.14 Cuộn bằng chuột/trackpad khựng khi trang đang bận
+Triệu chứng: cuộn thread không mượt, rõ hơn khi ảnh/avatar đang tải. Nguyên nhân: `ui/chrome.js` `wireMergedScroll` gắn `window` `wheel` `{passive:false}` thường trực (mergeShortcuts mặc định BẬT) → Chrome không cuộn trên compositor được, mọi lần lăn chuột phải chờ main thread.
+- Fix: `onDragWheel` chỉ gắn lúc `mousedown` trên strip, gỡ trong `endDrag`. Đo (main thread bận 60ms/100ms): độ trễ ack wheel tối đa 140ms → 53–70ms; lúc rảnh window không còn wheel listener chặn.
+- Gotcha: đừng gắn listener `wheel`/`touchmove` non-passive lên `window`/`document` thường trực; gắn theo phiên tương tác. Bump `tv-static-v44`→`v45`.
+
+### §7.15 Header bật ra thụt vào khi đọc → cảm giác cuộn "không thoải mái"
+Triệu chứng: đọc bằng trackpad/con lăn, mỗi cú đẩy ngược ~8px làm header trượt ra rồi ẩn lại (đo: 6 lần/4 giây).
+- `ui/chromeAutoHide.js`: ngưỡng bất đối xứng — `HIDE_THRESHOLD` 8px (xuống), `REVEAL_THRESHOLD` 60px (lên, tích luỹ từ `lastY`).
+- Gotcha: `infiniteScroll.js` vẫn giữ `REVEAL_THRESHOLD` 8px riêng cho nút dừng cuộn. Bump `tv-static-v44`→`v45`.
+
+### §7.16 Trắng trang / chạy bản cũ sau deploy (mục 12 + HTTP cache)
+Triệu chứng: lần mở đầu sau deploy trắng trang `does not provide an export named …`; hoặc vẫn chạy code cũ tới 1 giờ dù đã bump `CACHE`.
+- Nguyên nhân: `CACHEABLE` chỉ gồm `css|icons|lib|ui|views|fonts` → `core/`, `filters/`, `app.js`, `api.js` lấy mới từ mạng còn `lib/ui/views` cũ từ cache → trộn phiên bản. Thêm `vercel.json` `/assets/*` `max-age=3600` → HTTP cache trình duyệt giữ file cũ, bump SW không xoá được.
+- Fix: `sw.js` `CACHEABLE = /\/assets\//`, miss fetch `cache:'no-cache'`; `app.js` `controllerchange` → `core/nav.js` `reloadOnNextNav()`; `navigate()`/popstate gọi `reloadIfPending()` → tải lại ở lần chuyển trang kế tiếp, không cắt ngang lúc đang soạn (bỏ qua lần cài SW đầu, khi chưa có controller); `vercel.json` `/assets` (trừ fonts) → `public, max-age=0, must-revalidate` (304 qua ETag).
+- Verify: deploy giả (export mới ở `ui/title.js` dùng trong `core/router.js`): bản cũ trắng trang + SyntaxError; bản mới hiện bản cũ nhất quán, không tự reload khi đang đứng yên; bấm sang trang khác → tải lại → bản mới, 0 lỗi.
+- Gotcha: lần chuyển v44→v45 chưa có listener reload (code cũ) — chỉ lần deploy sau mới tự reload. Trong lúc chờ chuyển trang, `import()` lười lần đầu (`lib/push.js`, `lib/bannedUsers.js`) có thể lấy bản mới — hiếm, chấp nhận. Fonts vẫn `immutable` 1 năm: đổi nội dung font phải đổi tên file. Bump `tv-static-v44`→`v45`.
