@@ -370,9 +370,14 @@ async function handleForumProxy(request, url) {
   }
 
   // Rebind cookies to this origin (xf_session, xf_user, xf_csrf).
+  // voz deletes xf_ls on every app request (it reads it as "the previous page
+  // rendered ads", then resets it). Forwarding that deletion would leave the
+  // next navigation with no proof — drop it and re-issue xf_ls from the page's
+  // own _xfr token below, the way the browser watchdog does.
   if (setCookies.length) {
     headers.delete('Set-Cookie');
     for (const c of setCookies) {
+      if (/^\s*xf_ls=/i.test(c)) continue;
       headers.append('Set-Cookie', c.replace(/Domain=[^;]+;?/gi, ''));
     }
   }
@@ -494,6 +499,13 @@ async function handleForumProxy(request, url) {
       if (path.startsWith(FORUM_VISIBLE_PREFIX + '/')) return m;
       return `url(${quote}${FORUM_VISIBLE_PREFIX}${path}${quote})`;
     });
+  }
+  // Re-issue the "ads rendered" proof for HTML pages (see the Set-Cookie note
+  // above): xf_ls must be present on the NEXT navigation, after the server
+  // consumed it during this one.
+  if (contentType.includes('text/html')) {
+    const xfr = (bodyText.match(/window\._xfr\s*=\s*"([^"]+)"/) || [])[1];
+    if (xfr) headers.append('Set-Cookie', `xf_ls=${xfr}; path=/; max-age=172800; samesite=lax; secure`);
   }
   return new Response(bodyText, { status: upstream.status, statusText: upstream.statusText, headers });
 }
