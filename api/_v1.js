@@ -2,6 +2,8 @@
 
 const REACTOR_CACHE = new Map();
 const REACTOR_TTL = 60_000;
+const FORUM_CSRF = { value: '', t: 0 };
+const FORUM_CSRF_TTL = 10 * 60_000;
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const DEFAULT_VAPID = 'BPPo5ZMIDnGRqO7goDiDVTGXpLgPpw3ftE3AekCNFLCHln2Sj+V+ogaGK/YWlAlTYrsc1Koz6WRkdCoEV0godEE=';
 
@@ -23,6 +25,49 @@ function hasForumSession(request) {
 function cookieValue(request, name) {
   const match = new RegExp(`(?:^|;\\s*)${name}=([^;]*)`, 'i').exec(forumCookieHeader(request));
   return match ? match[1] : '';
+}
+
+async function ensureForumCsrf(ctx, request) {
+  const existing = cookieValue(request, 'xf_csrf');
+  if (existing) return existing;
+  if (FORUM_CSRF.value && Date.now() - FORUM_CSRF.t < FORUM_CSRF_TTL) return FORUM_CSRF.value;
+  const parseCsrf = (res) => {
+    const setCookies = typeof res?.headers?.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    for (const c of setCookies) {
+      const match = /(?:^|;\s*)xf_csrf=([^;]+)/i.exec(c);
+      if (match) {
+        FORUM_CSRF.value = match[1];
+        FORUM_CSRF.t = Date.now();
+        return FORUM_CSRF.value;
+      }
+    }
+    return '';
+  };
+  const fetchHome = async (target) => {
+    try {
+      const res = await fetch(target, {
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+        },
+        redirect: 'follow',
+      });
+      return parseCsrf(res);
+    } catch {
+      return '';
+    }
+  };
+  let value = await fetchHome(`${ctx.SITE}/`);
+  if (!value) {
+    try {
+      const origin = new URL(request.url).origin;
+      value = await fetchHome(`${origin}/forum/`);
+    } catch {
+      value = '';
+    }
+  }
+  return value;
 }
 
 async function callForum(ctx, request, forumPath, { method = 'GET', body, json, contentType, headers: extraHeaders, follow = true } = {}) {
@@ -54,7 +99,11 @@ async function callForum(ctx, request, forumPath, { method = 'GET', body, json, 
     const value = request.headers.get(name);
     if (value) headers[name] = value;
   }
-  const cookie = forumCookieHeader(request);
+  let cookie = forumCookieHeader(request);
+  if (method === 'GET' && !cookieValue(request, 'xf_csrf')) {
+    const csrf = await ensureForumCsrf(ctx, request);
+    if (csrf) cookie = cookie ? `${cookie}; xf_csrf=${csrf}` : `xf_csrf=${csrf}`;
+  }
   if (cookie) headers.Cookie = cookie;
   if (extraHeaders) Object.assign(headers, extraHeaders);
   let payload;
