@@ -1,5 +1,7 @@
 /** voz.vn edge API proxy + OAuth2. */
 
+import { handleV1 } from './_v1.js';
+
 export const config = {
   runtime: 'edge',
   regions: ['sin1'],
@@ -33,6 +35,8 @@ const SCOPES = [
 
 const SESSION_COOKIE = 'voz_session';
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
+// Mobile OAuth login through /forum proxy keeps vozma26:// redirect for Android.
+const OAUTH_MOBILE_COOKIE = 'tuivoz_oauth_mobile';
 
 // Server-side image cache: avatars are immutable per URL, avoids re-hitting data.voz.vn.
 const IMAGE_CACHE = new Map();
@@ -125,6 +129,28 @@ function sessionCookie(session, maxAge = SESSION_MAX_AGE) {
   return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 }
 
+function sessionToken(session) {
+  return session ? b64uEncode(JSON.stringify(session)) : null;
+}
+
+function bearerToken(request) {
+  const auth = request.headers.get('authorization') || '';
+  const match = /^Bearer\s+(.+)$/i.exec(auth);
+  if (match) return match[1].trim();
+  return (request.headers.get('x-voz-session') || '').trim() || null;
+}
+
+function decodeSession(raw) {
+  if (!raw) return null;
+  try {
+    const session = migrateLegacy(JSON.parse(b64uDecode(raw)));
+    if (!session || !session.accounts || !session.accounts[session.active]) return null;
+    return session;
+  } catch {
+    return null;
+  }
+}
+
 // ── Multi-account session ─────────────────────────────────────────────
 // Cookie shape: { active: "<userId>", accounts: { "<userId>": tokens+identity } }
 // Legacy single-account cookies ({ accessToken, ... }) are migrated on the
@@ -144,15 +170,12 @@ function migrateLegacy(parsed) {
 }
 
 function readSession(request) {
-  const raw = getCookie(request, SESSION_COOKIE);
-  if (!raw) return null;
-  try {
-    const session = migrateLegacy(JSON.parse(b64uDecode(raw)));
-    if (!session || !session.accounts[session.active]) return null;
-    return session;
-  } catch {
-    return null;
+  const token = bearerToken(request);
+  if (token) {
+    const fromToken = decodeSession(token);
+    if (fromToken) return fromToken;
   }
+  return decodeSession(getCookie(request, SESSION_COOKIE));
 }
 
 function activeTokens(session) {
@@ -217,7 +240,8 @@ function corsHeaders(request) {
   return {
     'Access-Control-Allow-Origin': allowed ? origin : SITE,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PATCH, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Accept',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, Authorization, X-Voz-Session, X-Forum-Cookie',
+    'Access-Control-Expose-Headers': 'X-Voz-Session',
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -316,7 +340,7 @@ async function handleForumProxy(request, url) {
   const cookie = (request.headers.get('cookie') || '')
     .split(';')
     .map((c) => c.trim())
-    .filter((c) => c && !c.startsWith(`${SESSION_COOKIE}=`))
+    .filter((c) => c && !c.startsWith(`${SESSION_COOKIE}=`) && !c.startsWith(`${OAUTH_MOBILE_COOKIE}=`))
     .join('; ');
   if (cookie) newHeaders.set('Cookie', cookie);
   else newHeaders.delete('Cookie');
@@ -353,13 +377,20 @@ async function handleForumProxy(request, url) {
   headers.delete('content-security-policy-report-only');
 
   const location = headers.get('Location');
+  let clearMobileOAuth = false;
   if (location) {
     let loc = location;
     try {
       const u = new URL(location, SITE);
       if (u.protocol === 'vozma26:') {
-        // OAuth callback: the custom scheme can't reach the SPA — hand it the code.
-        loc = proxyOrigin + '/oauth-callback' + u.search + u.hash;
+        if (getCookie(request, OAUTH_MOBILE_COOKIE)) {
+          // Native app flow: let the browser hand the code back to the app.
+          loc = `vozma26://oauth${u.search}${u.hash}`;
+          clearMobileOAuth = true;
+        } else {
+          // OAuth callback: the custom scheme can't reach the SPA — hand it the code.
+          loc = proxyOrigin + '/oauth-callback' + u.search + u.hash;
+        }
       } else if (u.host === 'voz.vn') {
         loc = proxyOrigin + FORUM_VISIBLE_PREFIX + u.pathname + u.search + u.hash;
       }
@@ -380,6 +411,9 @@ async function handleForumProxy(request, url) {
       if (/^\s*xf_ls=/i.test(c)) continue;
       headers.append('Set-Cookie', c.replace(/Domain=[^;]+;?/gi, ''));
     }
+  }
+  if (clearMobileOAuth) {
+    headers.append('Set-Cookie', `${OAUTH_MOBILE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`);
   }
 
   const contentType = headers.get('Content-Type') || '';
@@ -583,7 +617,10 @@ async function handleProxy(request, url, session) {
   }
   // Sliding session: re-issue the cookie on every authenticated call so the
   // 30-day Max-Age renews like XenForo's rolling session (avoid idle expiry).
-  if (session && sessionFitsCookie(session)) headers.append('Set-Cookie', sessionCookie(session));
+  if (session && sessionFitsCookie(session)) {
+    if (bearerToken(request)) headers.set('X-Voz-Session', sessionToken(session));
+    headers.append('Set-Cookie', sessionCookie(session));
+  }
 
   return new Response(upstream.body, { status: upstream.status, headers });
 }
@@ -952,6 +989,37 @@ export default async function handler(request) {
 
   if (path === '/api/forum' || path.startsWith('/api/forum/')) {
     return handleForumProxy(request, url);
+  }
+
+  if (path === '/api/v1' || path.startsWith('/api/v1/')) {
+    return handleV1(request, url, {
+      SITE,
+      API_BASE,
+      GUEST_KEY,
+      CLIENT_ID,
+      REDIRECT_URI,
+      UA,
+      SCOPES,
+      IMGBUR_CLIENT_ID,
+      OEMBED_TARGETS,
+      MAX_ACCOUNTS,
+      LEGACY_KEY,
+      OAUTH_MOBILE_COOKIE,
+      readSession,
+      bearerToken,
+      activeTokens,
+      refreshTokens,
+      fetchMe,
+      exchangeCode,
+      upsertAccount,
+      slimIdentity,
+      sessionFitsCookie,
+      sessionCookie,
+      sessionToken,
+      json,
+      corsHeaders,
+      resolveDouyinVideoId,
+    });
   }
 
   if (path === '/api/xf' || path.startsWith('/api/xf/')) {
