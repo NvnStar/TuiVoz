@@ -28,6 +28,7 @@ let keepAliveTimer = null;
 function pingForumKeepAlive() {
   if (document.hidden || !state.loggedIn) return;
   fetch('/forum/login/keep-alive', {
+    method: 'POST',
     credentials: 'same-origin',
     headers: { 'X-Requested-With': 'XMLHttpRequest' },
   }).catch(() => {});

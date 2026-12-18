@@ -131,7 +131,8 @@ export const api = {
   profilePostComments: (id, page = 1) => xf(`/profile-posts/${id}/comments`, { query: { page } }),
   // Needs profile_post:write; expect a missing_scope 403.
   createProfilePost: (userId, message) => xf('/profile-posts/', { method: 'POST', body: { user_id: userId, message } }),
-  createProfilePostComment: (postId, message) => xf(`/profile-posts/${postId}/comments`, { method: 'POST', body: { message } }),
+  createProfilePostComment: (postId, message) =>
+    xf('/profile-post-comments/', { method: 'POST', body: { profile_post_id: postId, message } }),
   search: (keywords) => xf('/search/', { method: 'POST', body: { keywords, search_type: 'post', order: 'date' } }),
   searchMember: (userId, content = 'post') => xf('/search/member', { method: 'POST', body: content ? { user_id: userId, content } : { user_id: userId } }),
   // `before` is a unix-date cursor for paging expired searches.

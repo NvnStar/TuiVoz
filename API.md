@@ -260,7 +260,8 @@ XenForo has two flags: `view_date` (viewed) and `read_date` (read/unread). TuiVo
 | POST | `/api/v1/profile-posts` | `{ user_id, message }` | Same as above, alternative path. |
 | GET | `/api/v1/profile-posts/{id}` | `page` | Wall post + comments. |
 | GET | `/api/v1/profile-posts/{id}/comments` | `page` | Comments page. |
-| POST | `/api/v1/profile-posts/{id}/comments` | `{ message }` | Comment on wall post. |
+| POST | `/api/v1/profile-posts/{id}/comments` | `{ message }` | Comment on wall post (upstream `POST /profile-post-comments/` with `profile_post_id`). |
+| POST | `/api/v1/profile-post-comments` | `{ profile_post_id, message }` | Same, direct payload. |
 | GET | `/api/v1/profile-post-comments/{id}` | — | Single wall comment. |
 
 ---
@@ -296,7 +297,7 @@ These wrap the `/forum/*` HTML proxy features so the Android app still talks onl
 |---|---|---|---|
 | GET | `/api/v1/forum/login-url` | — | Returns `{ url }` = TuiVoz-hosted `/forum/login/` for WebView forum login. |
 | GET | `/api/v1/forum/search-url` | — | Returns `{ url }` = TuiVoz-hosted `/forum/search/` advanced search page. |
-| GET/POST | `/api/v1/forum/keep-alive` | — | Proxies voz `/login/keep-alive` with forum cookies. Returns `{ ok, status, hasForumSession }`. |
+| GET/POST | `/api/v1/forum/keep-alive` | — | Proxies voz `/login/keep-alive` (upstream POST; GET accepted as alias). Returns `{ ok, status, hasForumSession }`. |
 | GET | `/api/v1/forum/session` | — | Scrapes forum page: `{ loggedIn, userId, csrf, hasForumSession }`. |
 | GET | `/api/v1/push/config` | — | `{ csrf, userId, vapid, loggedIn, hasForumSession }`. |
 | POST/DELETE | `/api/v1/push/subscription` | `{ endpoint, key, token, encoding?, unsubscribed?, _xfToken? }` | Registers/unregisters a Web Push subscription through voz. Needs forum login cookie. `DELETE` defaults to unsubscribed. |

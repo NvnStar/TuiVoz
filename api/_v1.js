@@ -28,10 +28,32 @@ function cookieValue(request, name) {
 async function callForum(ctx, request, forumPath, { method = 'GET', body, json, contentType, headers: extraHeaders, follow = true } = {}) {
   const target = `${ctx.SITE}${forumPath.startsWith('/') ? forumPath : `/${forumPath}`}`;
   const headers = {
-    'User-Agent': BROWSER_UA,
+    'User-Agent': request.headers.get('user-agent') || BROWSER_UA,
     Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+    'Accept-Language': request.headers.get('accept-language') || 'vi-VN,vi;q=0.9,en;q=0.8',
     Referer: `${ctx.SITE}/`,
+    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': '"Windows"',
+    'sec-fetch-dest': 'empty',
+    'sec-fetch-mode': 'cors',
+    'sec-fetch-site': 'same-origin',
+    'Upgrade-Insecure-Requests': '1',
   };
+  for (const name of [
+    'accept-language',
+    'sec-ch-ua',
+    'sec-ch-ua-mobile',
+    'sec-ch-ua-platform',
+    'sec-fetch-dest',
+    'sec-fetch-mode',
+    'sec-fetch-site',
+    'sec-fetch-user',
+    'upgrade-insecure-requests',
+  ]) {
+    const value = request.headers.get(name);
+    if (value) headers[name] = value;
+  }
   const cookie = forumCookieHeader(request);
   if (cookie) headers.Cookie = cookie;
   if (extraHeaders) Object.assign(headers, extraHeaders);
@@ -259,17 +281,15 @@ function parseReactionRows(html) {
   return rows;
 }
 
-async function loadReactionUsers(ctx, postId) {
+async function loadReactionUsers(ctx, request, postId) {
   const key = String(postId);
   const hit = REACTOR_CACHE.get(key);
   if (hit && Date.now() - hit.t < REACTOR_TTL) return hit.v;
-  const res = await fetch(`${ctx.SITE}/p/${encodeURIComponent(postId)}/reactions`, {
-    headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml' },
-    redirect: 'follow',
+  const res = await callForum(ctx, request, `/p/${encodeURIComponent(postId)}/reactions`, {
+    headers: { Accept: 'text/html,application/xhtml+xml' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const html = await res.text();
-  const users = parseReactionRows(html);
+  const users = parseReactionRows(res.text);
   REACTOR_CACHE.set(key, { t: Date.now(), v: users });
   if (REACTOR_CACHE.size > 200) REACTOR_CACHE.delete(REACTOR_CACHE.keys().next().value);
   return users;
@@ -556,7 +576,7 @@ export async function handleV1(request, url, ctx) {
   }
   if (method === 'GET' && (m = path.match(/^\/api\/v1\/posts\/(\d+)\/reactions$/))) {
     try {
-      const users = await loadReactionUsers(ctx, m[1]);
+      const users = await loadReactionUsers(ctx, request, m[1]);
       return finish({ post_id: Number(m[1]), users });
     } catch (err) {
       return fail(502, 'reactions_unavailable', `Không tải được danh sách cảm xúc: ${err?.message || err}`);
@@ -708,7 +728,12 @@ export async function handleV1(request, url, ctx) {
   if (method === 'POST' && (m = path.match(/^\/api\/v1\/profile-posts\/(\d+)\/comments$/))) {
     const body = await bodyOrFail();
     if (!body) return fail(400, 'invalid_body', 'JSON body không hợp lệ.');
-    return forward(`/profile-posts/${m[1]}/comments`, { method: 'POST', body: { message: body.message } });
+    return forward('/profile-post-comments/', { method: 'POST', body: { profile_post_id: m[1], message: body.message } });
+  }
+  if (method === 'POST' && path === '/api/v1/profile-post-comments') {
+    const body = await bodyOrFail();
+    if (!body) return fail(400, 'invalid_body', 'JSON body không hợp lệ.');
+    return forward('/profile-post-comments/', { method: 'POST', body });
   }
   if (method === 'GET' && (m = path.match(/^\/api\/v1\/profile-posts\/(\d+)$/))) {
     return forward(`/profile-posts/${m[1]}/`, { query: queryFromUrl(url, { with_comments: 1 }) });
@@ -762,11 +787,16 @@ export async function handleV1(request, url, ctx) {
     return finish({ url: `${url.origin}/forum/search/`, proxied: true });
   }
   if ((method === 'GET' || method === 'POST') && path === '/api/v1/forum/keep-alive') {
+    // Upstream requires POST (GET returns 405); accept GET as an alias.
     const res = await callForum(ctx, request, '/login/keep-alive', {
-      method,
+      method: 'POST',
       headers: { 'X-Requested-With': 'XMLHttpRequest' },
     });
-    return finish({ ok: res.ok, status: res.status, hasForumSession: hasForumSession(request) });
+    const hasSession = hasForumSession(request);
+    if (!res.ok) {
+      return fail(res.status || 502, 'forum_keepalive_failed', 'Không gọi được keep-alive voz.', { hasForumSession: hasSession });
+    }
+    return finish({ ok: true, status: res.status, hasForumSession: hasSession });
   }
   if (method === 'GET' && path === '/api/v1/forum/session') {
     const res = await callForum(ctx, request, '/index.php');
