@@ -1545,12 +1545,59 @@ async function scrapeConversationReply({ site, request, conversationId, body }) 
   return { ok: true, status: 200, payload: { message: stored, pagination: parsed.pagination } };
 }
 
+// POST /posts/{id}/ — edit an own post through voz's edit form (GET /posts/{id}/edit).
+async function scrapeEditPost({ site, request, postId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để sửa bài viết.');
+  }
+  const message = String(body?.message ?? '');
+  if (!message.trim()) return fail(400, 'empty_message', 'Nội dung bài viết trống.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/posts/${postId}/edit`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  if (/\/login(\/|\?|$)/.test(page.url || '')) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để sửa bài viết.');
+  }
+  // The edit page's form action is /p/<id>/edit and carries the CSRF token.
+  const formAction = /<form\b[^>]*action="([^"]*\/edit)"[^>]*>/i.exec(page.text)?.[1] || '';
+  const token = xfTokenFrom(page.text);
+  if (!formAction || !token) {
+    const why = htmlErrorText(page.text);
+    return fail(403, 'scrape_write_denied', why || 'Không sửa được bài viết này (hết hạn sửa hoặc không phải bài của bạn).');
+  }
+  const res = await writePost(site, decodeEntities(formAction), {
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/posts/${postId}/edit`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  const back = await writeDoc(site, `/p/${postId}/`, jar);
+  const threadId = Number(/\/t\/(?:[^/"]*\.)?(\d+)/.exec(back.url || '')?.[1]) || 0;
+  const parsed = parseThread(back.text, threadId);
+  const post = parsed.posts.find((p) => p.post_id === postId) || null;
+  if (!post) return fail(502, 'scrape_write_failed', 'Đã sửa bài viết nhưng không đọc lại được.');
+  const pageFromUrl = Number(/\/page-(\d+)/.exec(back.url || '')?.[1]) || 0;
+  const pagination = { ...parsed.pagination };
+  if (pageFromUrl) {
+    pagination.current_page = pageFromUrl;
+    pagination.last_page = Math.max(Number(pagination.last_page) || 1, pageFromUrl);
+  }
+  return { ok: true, status: 200, payload: { post, pagination } };
+}
+
 function scrapeWrite({ request, site, path, body, query }) {
   let m = null;
   if (path === '/posts/') {
     const threadId = Number(body?.thread_id) || 0;
     if (!threadId) return Promise.resolve(fail(400, 'missing_thread', 'Thiếu thread_id.'));
     return scrapeReply({ site, request, threadId, body });
+  }
+  if ((m = /^\/posts\/(\d+)\/$/.exec(path))) {
+    return scrapeEditPost({ site, request, postId: Number(m[1]), body: body || {} });
   }
   if ((m = /^\/posts\/(\d+)\/react\/$/.exec(path))) {
     return scrapeReact({ site, request, postId: Number(m[1]), body: body || {}, query });
