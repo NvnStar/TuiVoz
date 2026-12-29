@@ -827,6 +827,40 @@ function parseAttachments(part) {
   return list;
 }
 
+
+// XenForo renders every react button with data-reaction-id (even with no reactions
+// at all), so types must come from the `reactionSummary` strip only. The real total
+// is the bar link text ("A, B và N người khác"); the userInteractionCount meta is
+// sometimes stale (e.g. 44798513: meta 2, 4 real). Per-type counts are not in the
+// HTML, so multi-type totals put the remainder on the first type.
+export function parseReactionCounts(part) {
+  const text = String(part || '');
+  const summary = /<ul class="reactionSummary">([\s\S]*?)<\/ul>/.exec(text)?.[1] || '';
+  const ids = [];
+  for (const m of summary.matchAll(/data-reaction-id="(\d+)"/g)) {
+    const id = Number(m[1]);
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  const bar = /<a class="reactionsBar-link"[^>]*>([\s\S]*?)<\/a>/.exec(text)?.[1] || '';
+  let total = 0;
+  if (bar) {
+    const names = (bar.match(/<bdi>/g) || []).length;
+    const others = /(?:và|and)\s+(\d[\d.,]*)\s*(?:người khác|người nữa|others?)/i.exec(bar);
+    total = names + (others ? Number(others[1].replace(/[.,]/g, '')) : 0);
+  } else {
+    total = Number(/<meta\s+itemprop="userInteractionCount"\s+content="(\d+)"/.exec(text)?.[1]) || 0;
+  }
+  if (!(total > 0) || !ids.length) return {};
+  const counts = {};
+  if (ids.length === 1) {
+    counts[String(ids[0])] = total;
+  } else {
+    const rest = Math.max(1, total - (ids.length - 1));
+    ids.forEach((id, i) => { counts[String(id)] = i === 0 ? rest : 1; });
+  }
+  return counts;
+}
+
 function parsePostPart(part) {
   const idm = /data-content="post-(\d+)"/.exec(part) || /id="js-post-(\d+)"/.exec(part);
   if (!idm) return null;
@@ -859,19 +893,7 @@ function parsePostPart(part) {
   const numMatch = /rel="nofollow">\s*#(\d+)\s*<\/a>/.exec(part) || /class="message-postNumber"[^>]*>#(\d+)/.exec(part);
   const position = numMatch ? Number(numMatch[1]) - 1 : null;
 
-  const reactionIds = [];
-  for (const m of part.matchAll(/data-reaction-id="(\d+)"/g)) {
-    const id = Number(m[1]);
-    if (!reactionIds.includes(id)) reactionIds.push(id);
-  }
-  const totalReact = Number(/<meta\s+itemprop="userInteractionCount"\s+content="(\d+)"/.exec(part)?.[1]) || 0;
-  const reaction_counts = {};
-  if (reactionIds.length === 1) {
-    reaction_counts[String(reactionIds[0])] = Math.max(1, totalReact);
-  } else if (reactionIds.length > 1) {
-    const rest = Math.max(1, totalReact - (reactionIds.length - 1));
-    reactionIds.forEach((id, i) => { reaction_counts[String(id)] = i === 0 ? rest : 1; });
-  }
+  const reaction_counts = parseReactionCounts(part);
   const ownReaction = /class="reaction[^"]*has-reaction[^"]*"[^>]*data-reaction-id="(\d+)"/.exec(part);
   const lastEdit = /message-lastEdit[\s\S]{0,400}?<time\b[^>]*>/i.exec(part)?.[0] || '';
   const last_edit_date = lastEdit ? timeFromTag(/<time\b[^>]*>/i.exec(lastEdit)?.[0] || '') : 0;
