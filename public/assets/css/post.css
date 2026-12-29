@@ -74,15 +74,15 @@
 }
 .message-main { display: flex; flex-direction: column; min-height: 100%; }
 
-/* Soft-deleted post (mod view): rendered as a normal post; this line goes at the bottom. */
-.messageNotice--deleted {
-  display: flex;
+/* Soft-deleted post (mod view): rendered as a normal post; the marker sits in the
+   attribution row right after the post time. */
+.message-attribution-main .messageNotice--deleted {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 4px;
   color: var(--dimmed);
   font-size: calc(13px * var(--ui-scale));
-  line-height: 1.5;
+  white-space: nowrap;
 }
 .messageNotice--deleted::before {
   content: "";

@@ -1,6 +1,6 @@
 /** Service worker — cache-first for versioned statics only; never caches /api/*. */
 
-const CACHE = 'tv-static-v67';
+const CACHE = 'tv-static-v68';
 // Every asset: a partial list let old cached modules mix with fresh uncached ones after a deploy.
 const CACHEABLE = /\/assets\//;
 

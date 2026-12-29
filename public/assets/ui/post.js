@@ -142,13 +142,14 @@ function messageHtml(msg, conversation, page, { id = '', extraClass = '', extraS
 }
 
 // Soft-deleted post (mods only): the content still renders as a normal post; this
-// line ("Đã xóa bởi X - <thời gian xóa>") is added at the bottom of the post.
+// line ("Đã xóa bởi X - <thời gian xóa>") sits in the attribution row next to the
+// post time, like voz's own attribution extras.
 function deletedNoticeHtml(post) {
   const who = post.deleted_by ? `Đã xóa bởi ${esc(post.deleted_by)}` : 'Đã xóa';
   const when = post.delete_date
     ? ` - <time title="${esc(fullDate(post.delete_date))}">${timeAgo(post.delete_date, 'thread')}</time>`
     : '';
-  return `<div class="messageNotice messageNotice--deleted"><span class="messageNotice-text">${who}${when}</span></div>`;
+  return `<li class="messageNotice--deleted"><span class="messageNotice-text">${who}${when}</span></li>`;
 }
 
 // `kind`: 'thread'|'conversation'; `opts` = id/class/style overrides for filters.
@@ -194,6 +195,7 @@ export function postHtml(post, thread, page, kind = 'thread', { id = '', extraCl
             <header class="message-attribution">
               <ul class="message-attribution-main">
                 <li><a href="${withPage(threadPath(thread), page)}#post-${post.post_id}"><time data-post-time title="${esc(fullDate(post.post_date))}">${postDate(post.post_date, 'thread')}</time></a></li>
+                ${deletedNotice}
                 ${edited ? `<li>${edited}</li>` : ''}
               </ul>
               <ul class="message-attribution-opposite">
@@ -207,7 +209,6 @@ export function postHtml(post, thread, page, kind = 'thread', { id = '', extraCl
                 ${hasBody ? attachmentsBlockHtml(post) : ''}
               </div>
               ${signatureBlockHtml(user)}
-              ${deletedNotice}
               <footer class="message-footer">
                 <div class="message-actionBar actionBar">
                   <div class="actionBar-set actionBar-set--left">
