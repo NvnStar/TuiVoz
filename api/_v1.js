@@ -957,6 +957,22 @@ export async function handleV1(request, url, ctx) {
   if (method === 'GET' && (m = path.match(/^\/api\/v1\/profile-post-comments\/(\d+)$/))) {
     return forward(`/profile-post-comments/${m[1]}/`);
   }
+  if (method === 'DELETE' && (m = path.match(/^\/api\/v1\/profile-posts\/(\d+)$/))) {
+    return forward(`/profile-posts/${m[1]}/`, { method: 'DELETE' });
+  }
+  if (method === 'POST' && (m = path.match(/^\/api\/v1\/profile-posts\/(\d+)\/react$/))) {
+    const body = await bodyOrFail();
+    if (!body) return fail(400, 'invalid_body', 'JSON body không hợp lệ.');
+    return forward(`/profile-posts/${m[1]}/react`, { method: 'POST', body: { reaction_id: body.reaction_id } });
+  }
+  if (method === 'DELETE' && (m = path.match(/^\/api\/v1\/profile-post-comments\/(\d+)$/))) {
+    return forward(`/profile-post-comments/${m[1]}/`, { method: 'DELETE' });
+  }
+  if (method === 'POST' && (m = path.match(/^\/api\/v1\/profile-post-comments\/(\d+)\/react$/))) {
+    const body = await bodyOrFail();
+    if (!body) return fail(400, 'invalid_body', 'JSON body không hợp lệ.');
+    return forward(`/profile-post-comments/${m[1]}/react`, { method: 'POST', body: { reaction_id: body.reaction_id } });
+  }
 
   // ── Search ──────────────────────────────────────────────────────────
   if (method === 'POST' && path === '/api/v1/search') {

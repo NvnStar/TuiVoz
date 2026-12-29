@@ -205,7 +205,69 @@ export function openApiSpec(origin) {
         },
       },
       '/api/v1/users/{id}': {
-        get: { operationId: 'getUser', summary: 'Member profile', parameters: [idParam('id')], responses: { 200: ok() } },
+        get: { operationId: 'getUser', summary: 'Member profile (about/location/signature included)', parameters: [idParam('id')], responses: { 200: ok() } },
+      },
+      '/api/v1/users/{id}/profile-posts': {
+        get: { operationId: 'listProfilePosts', summary: 'Member wall (profile posts with latest comments)', parameters: [idParam('id'), page], responses: { 200: ok() } },
+        post: {
+          operationId: 'createProfilePost',
+          summary: 'Post on a member wall (login required)',
+          parameters: [idParam('id')],
+          requestBody: jsonBody({ message: str }, ['message']),
+          responses: { 200: ok(), 401: err },
+        },
+      },
+      '/api/v1/profile-posts': {
+        post: {
+          operationId: 'createProfilePostByUser',
+          summary: 'Post on a member wall by user_id (login required)',
+          requestBody: jsonBody({ user_id: int, message: str }, ['user_id', 'message']),
+          responses: { 200: ok(), 401: err },
+        },
+      },
+      '/api/v1/profile-posts/{id}': {
+        get: { operationId: 'getProfilePost', summary: 'Wall post with all comments', parameters: [idParam('id'), page], responses: { 200: ok() } },
+        delete: { operationId: 'deleteProfilePost', summary: 'Delete a wall post (author/mod, login required)', parameters: [idParam('id')], responses: { 200: ok(), 401: err } },
+      },
+      '/api/v1/profile-posts/{id}/comments': {
+        get: { operationId: 'listProfilePostComments', summary: 'Wall post comments', parameters: [idParam('id'), page], responses: { 200: ok() } },
+        post: {
+          operationId: 'commentProfilePost',
+          summary: 'Comment on a wall post (login required)',
+          parameters: [idParam('id')],
+          requestBody: jsonBody({ message: str }, ['message']),
+          responses: { 200: ok(), 401: err },
+        },
+      },
+      '/api/v1/profile-posts/{id}/react': {
+        post: {
+          operationId: 'reactToProfilePost',
+          summary: 'React to a wall post (same reaction_id again removes it)',
+          parameters: [idParam('id')],
+          requestBody: jsonBody({ reaction_id: int }, ['reaction_id']),
+          responses: { 200: ok(), 401: err },
+        },
+      },
+      '/api/v1/profile-post-comments': {
+        post: {
+          operationId: 'commentProfilePostByPostId',
+          summary: 'Comment on a wall post by profile_post_id (login required)',
+          requestBody: jsonBody({ profile_post_id: int, message: str }, ['profile_post_id', 'message']),
+          responses: { 200: ok(), 401: err },
+        },
+      },
+      '/api/v1/profile-post-comments/{id}': {
+        get: { operationId: 'getProfilePostComment', summary: 'One wall comment (resolves its wall post)', parameters: [idParam('id')], responses: { 200: ok() } },
+        delete: { operationId: 'deleteProfilePostComment', summary: 'Delete a wall comment (author/mod, login required)', parameters: [idParam('id')], responses: { 200: ok(), 401: err } },
+      },
+      '/api/v1/profile-post-comments/{id}/react': {
+        post: {
+          operationId: 'reactToProfilePostComment',
+          summary: 'React to a wall comment',
+          parameters: [idParam('id')],
+          requestBody: jsonBody({ reaction_id: int }, ['reaction_id']),
+          responses: { 200: ok(), 401: err },
+        },
       },
     },
     components: {

@@ -1312,7 +1312,211 @@ export function parseUserProfile(html, userId) {
     register_date: registerDate,
     trophy_points: parseCount(trophy),
     ...(titleTag ? { user_title: stripTags(titleTag) } : {}),
+    ...memberPageExtras(text, Number(userId) || 0),
   };
+}
+
+// Extras REST exposes on User that only the member page HTML carries.
+function memberPageExtras(text, userId = 0) {
+  const out = {};
+  const seenDd = /<dt[^>]*>\s*(?:Lần cuối trực tuyến|Last seen)\s*<\/dt>[\s\S]{0,400}?<time\b[^>]*>/i.exec(text)?.[0] || '';
+  const seenTime = /<time\b[^>]*>/i.exec(seenDd)?.[0] || '';
+  const lastActivity = seenTime ? timeFromTag(seenTime) : 0;
+  if (lastActivity) out.last_activity = lastActivity;
+  // First /u/<slug>.<id>/ in the page is the viewer's own menu; pin it to this member's id.
+  // Absolute like REST (the SPA runs new URL(view_url).pathname on it).
+  const viewMatch = userId ? new RegExp(`/u/([^"/]+\\.${userId})/`).exec(text) : null;
+  if (viewMatch) out.view_url = `https://voz.vn/u/${viewMatch[1]}/`;
+  // The wall status form and the DM button exist only when the viewer may use them.
+  out.can_post_profile = /<form\b[^>]*action="\/u\/[^"]+\/post"/i.test(text) || /<form\b[^>]*action="\/profile-posts\/add"/i.test(text);
+  out.can_converse = /href="\/direct-messages\/(?:add|new)\?to=/.test(text);
+  const banner = /memberProfileBanner[^>]*style="[^"]*background-image:\s*url\(['"]?([^'")]+)/i.exec(text)?.[1] || '';
+  if (banner) out.profile_banner_urls = { l: decodeEntities(banner) };
+  return out;
+}
+
+// /members/{id}/about (member_about): REST keeps about/location/website/signature on the user.
+export function parseUserAbout(html) {
+  const text = String(html);
+  const out = {};
+  const pairDd = (label) => {
+    const m = new RegExp(`<dt[^>]*>\\s*(?:${label})\\s*</dt>\\s*<dd[^>]*>([\\s\\S]{0,800}?)</dd>`, 'i').exec(text);
+    return m ? m[1] : '';
+  };
+  const section = (title) => {
+    const at = new RegExp(`<h4 class="block-textHeader">\\s*${title}\\s*</h4>`, 'i').exec(text);
+    if (!at) return '';
+    const wrap = text.indexOf('<div class="bbWrapper">', at.index);
+    if (wrap < 0) return '';
+    const next = text.indexOf('block-textHeader', at.index + at[0].length);
+    if (next > 0 && next < wrap) return '';
+    return normalizeQuotes(rewritePostImages(balancedDiv(text, wrap).trim()));
+  };
+  const about = section('Giới thiệu') || section('About you');
+  if (about) out.about = about;
+  const location = stripTags(pairDd('Nơi ở|Đến từ|Location'));
+  if (location) out.location = location;
+  const web = pairDd('Website');
+  const webUrl = /href="([^"]+)"/.exec(web)?.[1] || stripTags(web);
+  if (webUrl) out.website = decodeEntities(webUrl);
+  const sigHtml = section('Chữ ký') || section('Signature');
+  if (sigHtml) {
+    out.signature_html = sigHtml;
+    const sigBbc = signatureBbcode(sigHtml);
+    if (sigBbc) out.signature = sigBbc;
+  }
+  const fields = {};
+  for (const [key, label] of [['facebook', 'Facebook'], ['twitter', 'Twitter'], ['skype', 'Skype']]) {
+    const val = stripTags(pairDd(label));
+    if (val) fields[key] = val;
+  }
+  if (Object.keys(fields).length) out.custom_fields = fields;
+  return out;
+}
+
+// ── Parsers: profile wall (profile posts + comments) ─────────────────────────
+
+// <div class="comment" data-author data-content="profile-post-comment-N"> blocks.
+function profileCommentBlocks(html) {
+  const text = String(html);
+  const blocks = [];
+  for (const m of text.matchAll(/<div\b[^>]*\bclass="comment(?:\s[^"]*)?"[^>]*>/gi)) {
+    if (!/data-content="profile-post-comment-\d+"/.test(text.slice(m.index, m.index + 500))) continue;
+    const span = elementSpan(text, m.index, 'div');
+    if (span) blocks.push(text.slice(m.index, span.end));
+  }
+  return blocks;
+}
+
+function parseProfileCommentPart(block, postId = 0) {
+  const idm = /data-content="profile-post-comment-(\d+)"/.exec(block) || /id="js-profilePostComment-(\d+)"/.exec(block);
+  if (!idm) return null;
+  const commentId = Number(idm[1]);
+  const openTag = /<div\b[^>]*>/i.exec(block)?.[0] || '';
+  const dataAuthor = attr(openTag, 'data-author');
+  const userTag = /<a\b[^>]*class="username[^"]*comment-user[^"]*"[^>]*>/i.exec(block)?.[0] || '';
+  const userName = /<a\b[^>]*class="username[^"]*comment-user[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(block)?.[1] || '';
+  const avAt = block.indexOf('class="comment-avatar');
+  const avOpen = avAt >= 0 ? block.lastIndexOf('<span', avAt) : -1;
+  const avSpan = avOpen >= 0 ? elementSpan(block, avOpen, 'span') : null;
+  const avInner = avSpan?.inner || '';
+  const avatarTag = /<img\b[^>]*>/i.exec(avInner)?.[0] || '';
+  const avatarUrl = avatarTag ? attr(avatarTag, 'src') : '';
+  let userId = Number(attr(userTag, 'data-user-id')) || 0;
+  if (!userId) userId = Number(/data-user-id="(\d+)"/.exec(avInner)?.[1]) || Number(/\/u\/[^"/]+\.(\d+)\//.exec(avInner)?.[1]) || 0;
+  const username = stripTags(userName) || dataAuthor;
+  const dateTag = /<time\b[^>]*>/i.exec(block)?.[0] || '';
+  let parsedHtml = '';
+  let deleted = false;
+  const bodyAt = block.indexOf('class="comment-body"');
+  if (bodyAt >= 0) {
+    const wrap = block.indexOf('<div class="bbWrapper">', bodyAt);
+    if (wrap >= 0) parsedHtml = normalizeQuotes(rewritePostImages(balancedDiv(block, wrap)));
+  } else if (block.includes('messageNotice--deleted')) {
+    // Soft-deleted comment: voz swaps the body for a notice ("Đã xóa bởi …").
+    deleted = true;
+    const ulStart = block.indexOf('<ul', block.indexOf('messageNotice'));
+    const ulSpan = ulStart >= 0 ? elementSpan(block, ulStart, 'ul') : null;
+    const notice = stripTags(ulSpan?.inner || '');
+    if (notice) parsedHtml = `<span class="u-muted">${escAttr(notice)}</span>`;
+  }
+  const message = deleted ? stripTags(parsedHtml) : signatureBbcode(parsedHtml);
+  return {
+    profile_post_comment_id: commentId,
+    comment_id: commentId,
+    profile_post_id: postId,
+    user_id: userId,
+    username,
+    comment_date: timeFromTag(dateTag),
+    message,
+    message_parsed: parsedHtml,
+    ...(deleted ? { is_deleted: true } : {}),
+    User: { user_id: userId, username, avatar_urls: avatarUrls(/^https?:\/\//i.test(avatarUrl) ? avatarUrl : '') },
+  };
+}
+
+export function parseProfileComments(html, postId = 0) {
+  return profileCommentBlocks(html).map((block) => parseProfileCommentPart(block, postId)).filter(Boolean);
+}
+
+// One wall post article; returns the post plus the load-previous cursor for older comments.
+function parseProfilePostBlock(block) {
+  const idm = /data-content="profile-post-(\d+)"/.exec(block) || /id="js-profilePost-(\d+)"/.exec(block);
+  if (!idm) return null;
+  const profile_post_id = Number(idm[1]);
+  const openTag = /<article\b[^>]*>/i.exec(block)?.[0] || '';
+  const dataAuthor = attr(openTag, 'data-author');
+  const bodyAt = block.indexOf('class="message-body');
+  const head = block.slice(0, bodyAt > 0 ? bodyAt : 4000);
+  const nameBlock = /<h4 class="attribution"[^>]*>\s*<a\b[^>]*>([\s\S]*?)<\/a>/i.exec(head);
+  const nameTag = nameBlock ? /<a\b[^>]*>/i.exec(nameBlock[0])?.[0] || '' : '';
+  let userId = Number(attr(nameTag, 'data-user-id')) || 0;
+  if (!userId) userId = Number(/\/u\/[^"/]+\.(\d+)\//.exec(nameTag)?.[1]) || 0;
+  const username = stripTags(nameBlock?.[1] || '') || dataAuthor;
+  const avAt = head.indexOf('class="avatar');
+  let avatarUrl = '';
+  if (avAt >= 0) {
+    const avOpen = head.lastIndexOf('<a', avAt);
+    const avSpan = avOpen >= 0 ? elementSpan(head, avOpen, 'a') : null;
+    const img = avSpan ? /<img\b[^>]*>/i.exec(avSpan.inner)?.[0] || '' : '';
+    avatarUrl = img ? attr(img, 'src') : '';
+  }
+  const headTime = /<time\b[^>]*>/i.exec(head)?.[0] || '';
+  let parsedHtml = '';
+  if (bodyAt >= 0) {
+    const wrap = block.indexOf('<div class="bbWrapper">', bodyAt);
+    if (wrap >= 0) parsedHtml = normalizeQuotes(rewritePostImages(balancedDiv(block, wrap)));
+  }
+  const comments = profileCommentBlocks(bodyAt > 0 ? block.slice(bodyAt) : block)
+    .map((b) => parseProfileCommentPart(b, profile_post_id))
+    .filter(Boolean);
+  const loader = new RegExp(`/profile-posts/${profile_post_id}/load-previous\\?before=(\\d+)`).exec(block);
+  const canComment = new RegExp(`action="/profile-posts/${profile_post_id}/add-comment"`).test(block);
+  const post = {
+    profile_post_id,
+    user_id: userId,
+    username,
+    post_date: timeFromTag(headTime),
+    message: signatureBbcode(parsedHtml),
+    message_parsed: parsedHtml,
+    comment_count: comments.length,
+    latest_comments: comments,
+    LatestComments: comments,
+    can_comment: canComment,
+    User: { user_id: userId, username, avatar_urls: avatarUrls(/^https?:\/\//i.test(avatarUrl) ? avatarUrl : '') },
+  };
+  return { post, loaderBefore: loader ? Number(loader[1]) : 0 };
+}
+
+export function parseProfilePosts(html, { ownerId = 0 } = {}) {
+  const text = String(html);
+  const posts = [];
+  for (const m of text.matchAll(/<article\b[^>]*\bdata-content="profile-post-\d+"[^>]*>/gi)) {
+    const span = elementSpan(text, m.index, 'article');
+    if (!span) continue;
+    const parsed = parseProfilePostBlock(text.slice(m.index, span.end));
+    if (parsed) posts.push(parsed.post);
+  }
+  const page = findPagination(text);
+  const owner = parseUserProfile(text, ownerId);
+  const payload = {
+    profile_posts: posts,
+    pagination: withTotal(page, pageTotal(page, posts.length)),
+  };
+  if (owner.username) {
+    payload.ProfileUser = { user_id: owner.user_id, username: owner.username, avatar_urls: owner.avatar_urls };
+    for (const post of posts) post.ProfileUser = payload.ProfileUser;
+  }
+  return payload;
+}
+
+export function parseProfilePostPage(html, postId) {
+  const text = String(html);
+  const m = new RegExp(`<article\\b[^>]*\\bdata-content="profile-post-${postId}"[^>]*>`, 'i').exec(text);
+  if (!m) return null;
+  const span = elementSpan(text, m.index, 'article');
+  if (!span) return null;
+  return parseProfilePostBlock(text.slice(m.index, span.end));
 }
 
 
@@ -2453,6 +2657,293 @@ async function scrapeWarnPost({ site, request, postId, body }) {
   return { ok: true, status: 200, payload: { success: true } };
 }
 
+// ── Profile wall: reads (wall post view + comments) ──────────────────────────
+
+// fetchPage/loadProfileWallPost run on a request-shaped object; after a write the
+// cookie jar has fresh xf_* values, so wrap it as a request for the follow-up reads.
+function jarRequest(jar) {
+  return { headers: new Headers({ cookie: jarHeader(jar) }) };
+}
+
+// Older comments of a wall post come from voz's load-previous fragment (plain HTML, no token).
+async function profileOlderComments(site, request, postId, before) {
+  if (!before) return [];
+  const frag = await fetchPage(site, request, `/profile-posts/${postId}/load-previous?before=${before}`);
+  if (!frag.ok || isChallenge(frag.status, frag.text)) return [];
+  return parseProfileComments(frag.text, postId);
+}
+
+async function loadProfileWallPost(site, request, postId) {
+  const res = await fetchPage(site, request, `/profile-posts/${postId}/`);
+  if (/\/login(\/|\?|$)/.test(res.url || '') || /<title>\s*(?:Log in|Đăng nhập)/i.test(res.text)) {
+    return { error: fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để xem bài trên tường.') };
+  }
+  const bad = challengeOrFail(res, request);
+  if (bad) return { error: bad };
+  const found = parseProfilePostPage(res.text, postId);
+  if (!found) return { error: fail(404, 'not_found', 'Không tìm thấy bài trên tường.') };
+  const inline = found.post.latest_comments.slice();
+  const older = await profileOlderComments(site, request, postId, found.loaderBefore);
+  const seen = new Set(inline.map((c) => c.profile_post_comment_id));
+  const comments = older.filter((c) => !seen.has(c.profile_post_comment_id)).concat(inline);
+  const post = found.post;
+  post.comment_count = comments.length;
+  post.latest_comments = comments.slice(-3);
+  post.LatestComments = post.latest_comments;
+  // The permalink lands on /u/<slug>.<id>/ (or /page-N): the owner is in the resolved URL.
+  const ownerId = Number(/\/u\/[^/"]+\.(\d+)\//.exec(res.url || '')?.[1]) || 0;
+  if (ownerId) {
+    const owner = parseUserProfile(res.text, ownerId);
+    if (owner.username) post.ProfileUser = { user_id: ownerId, username: owner.username, avatar_urls: owner.avatar_urls };
+  }
+  return { post, comments, url: res.url };
+}
+
+async function profilePostView({ site, request, postId, page = 1, commentsOnly = false }) {
+  const loaded = await loadProfileWallPost(site, request, postId);
+  if (loaded.error) return loaded.error;
+  const { post, comments } = loaded;
+  const total = comments.length;
+  const lastPage = Math.max(1, Math.ceil(total / PER_PAGE));
+  const current = Math.min(Math.max(1, page), lastPage);
+  const slice = comments.slice((current - 1) * PER_PAGE, current * PER_PAGE);
+  const pagination = { current_page: current, last_page: lastPage, per_page: PER_PAGE, total };
+  if (commentsOnly) return { ok: true, status: 200, payload: { comments: slice, pagination } };
+  return { ok: true, status: 200, payload: { profile_post: post, comments: slice, pagination } };
+}
+
+// /profile-posts/comments/{id}/ resolves to the owning wall post; the URL fragment
+// names it (#profile-post-<id>) or, for inline comments, the enclosing <article> does.
+async function profileCommentView({ site, request, commentId }) {
+  const res = await fetchPage(site, request, `/profile-posts/comments/${commentId}/`);
+  if (/\/login(\/|\?|$)/.test(res.url || '')) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để xem bình luận.');
+  }
+  const bad = challengeOrFail(res, request);
+  if (bad) return bad;
+  let postId = Number(/#profile-post-(\d+)/.exec(res.url || '')?.[1]) || 0;
+  if (!postId) {
+    // Inline comment: the fragment names the comment, so look for the wall-post <article>
+    // that actually wraps it (the post body is a nested <article class="message-body">).
+    const at = res.text.indexOf(`data-content="profile-post-comment-${commentId}"`);
+    if (at > 0) {
+      let candidate = 0;
+      for (const m of res.text.slice(0, at).matchAll(/<article\b[^>]*\bdata-content="profile-post-(\d+)"[^>]*>/gi)) candidate = m.index;
+      if (candidate) {
+        const m = /<article\b[^>]*\bdata-content="profile-post-(\d+)"[^>]*>/i.exec(res.text.slice(candidate));
+        const span = elementSpan(res.text, candidate, 'article');
+        if (m && span && candidate + span.end > at) postId = Number(m[1]);
+      }
+    }
+  }
+  if (!postId) return fail(404, 'not_found', 'Không tìm thấy bình luận.');
+  const loaded = await loadProfileWallPost(site, request, postId);
+  if (loaded.error) return loaded.error;
+  const comment = loaded.comments.find((c) => c.profile_post_comment_id === commentId);
+  if (!comment) return fail(404, 'not_found', 'Không tìm thấy bình luận.');
+  return { ok: true, status: 200, payload: { comment, profile_post_comment: comment, profile_post_id: postId } };
+}
+
+// ── Profile wall: writes (new post, comment, reactions, deletes) ─────────────
+
+// Wall status form on the member page: /u/<slug>.<id>/post (or /profile-posts/add).
+function profileWallAction(html) {
+  for (const m of String(html).matchAll(/<form\b[^>]*action="([^"]+)"[^>]*>/gi)) {
+    if (!/js-quickReply|quick-reply/.test(m[0])) continue;
+    if (/\/post$/.test(m[1]) || /\/profile-posts\/add$/.test(m[1])) return decodeEntities(m[1]);
+  }
+  return '';
+}
+
+function profileCommentAction(html, postId) {
+  const re = new RegExp(`<form\\b[^>]*action="([^"]*\\/profile-posts\\/${postId}\\/add-comment)"[^>]*>`, 'i');
+  return decodeEntities(re.exec(String(html))?.[1] || '');
+}
+
+function profilePostIdFromJson(json) {
+  const html = typeof json?.html === 'string' ? json.html : (json?.html?.content || '');
+  const target = String(json?.redirect || json?._redirect || json?.location || '');
+  return Number(/(?:profile-posts[/-]|profile-post-)(\d+)/.exec(target)?.[1])
+    || Number(/data-content="profile-post-(\d+)"/.exec(html)?.[1])
+    || 0;
+}
+
+// POST /profile-posts/ {user_id, message} — status on a member's wall.
+async function scrapeCreateProfilePost({ site, request, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đăng bài lên tường.');
+  }
+  const userId = Number(body?.user_id) || 0;
+  const message = String(body?.message ?? '');
+  if (!userId) return fail(400, 'missing_user', 'Thiếu user_id.');
+  if (!message.trim()) return fail(400, 'empty_message', 'Nội dung bài viết trống.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/members/${userId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  if (/\/login(\/|\?|$)/.test(page.url || '')) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đăng bài lên tường.');
+  }
+  const action = profileWallAction(page.text);
+  const token = xfTokenFrom(page.text);
+  if (!action || !token) {
+    return fail(403, 'scrape_write_denied', 'Không đăng được lên tường thành viên này (tường đang khoá hoặc thiếu quyền).');
+  }
+  const res = await writePost(site, action, {
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: new URL(page.url).pathname,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  let postId = profilePostIdFromJson(res.json);
+  const req = jarRequest(jar);
+  if (!postId) {
+    // No id in the answer: the newest post on the wall by us is the one just written.
+    const wall = await fetchPage(site, req, `/members/${userId}/`);
+    const me = parseMe(wall.text);
+    const mine = parseProfilePosts(wall.text, { ownerId: userId }).profile_posts
+      .filter((p) => (!me?.user_id || p.user_id === me.user_id) && Math.floor(Date.now() / 1000) - Number(p.post_date || 0) < 300);
+    if (mine.length) postId = mine[0].profile_post_id;
+  }
+  if (!postId) return fail(502, 'scrape_write_failed', 'voz.vn đã nhận bài nhưng không đọc được bài mới.');
+  const loaded = await loadProfileWallPost(site, req, postId);
+  if (loaded.error) return loaded.error;
+  return { ok: true, status: 200, payload: { profile_post: loaded.post } };
+}
+
+// POST /profile-post-comments/ {profile_post_id, message} — comment on a wall post.
+async function scrapeCreateProfileComment({ site, request, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để bình luận.');
+  }
+  const postId = Number(body?.profile_post_id ?? body?.post_id) || 0;
+  const message = String(body?.message ?? '');
+  if (!postId) return fail(400, 'missing_profile_post', 'Thiếu profile_post_id.');
+  if (!message.trim()) return fail(400, 'empty_message', 'Nội dung bình luận trống.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/profile-posts/${postId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  if (/\/login(\/|\?|$)/.test(page.url || '')) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để bình luận.');
+  }
+  const action = profileCommentAction(page.text, postId);
+  const token = xfTokenFrom(page.text);
+  if (!action || !token) {
+    return fail(403, 'scrape_write_denied', 'Không bình luận được bài này (đã khoá hoặc thiếu quyền).');
+  }
+  const res = await writePost(site, action, {
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: new URL(page.url).pathname,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  const resHtml = typeof res.json?.html === 'string' ? res.json.html : (res.json?.html?.content || '');
+  const target = String(res.json?.redirect || res.json?._redirect || res.json?.location || res.location || '');
+  const commentId = Number(/profile-post-comment-(\d+)/.exec(target)?.[1]) || Number(/profile-post-comment-(\d+)/.exec(resHtml)?.[1]) || 0;
+  const loaded = await loadProfileWallPost(site, jarRequest(jar), postId);
+  if (loaded.error) return loaded.error;
+  let comment = commentId ? loaded.comments.find((c) => c.profile_post_comment_id === commentId) : null;
+  if (!comment) {
+    const last = loaded.comments[loaded.comments.length - 1] || null;
+    if (last && Math.floor(Date.now() / 1000) - Number(last.comment_date || 0) < 300) comment = last;
+  }
+  if (!comment) return fail(502, 'scrape_write_failed', 'voz.vn đã nhận bình luận nhưng không đọc lại được.');
+  return { ok: true, status: 200, payload: { comment, profile_post_comment: comment, profile_post_id: postId } };
+}
+
+// DELETE /profile-posts/{id}/ — author (or mod) removes a wall post via /profile-posts/<id>/delete.
+async function scrapeDeleteProfilePost({ site, request, postId }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để xoá bài trên tường.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/profile-posts/${postId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(page.text);
+  if (!token || !new RegExp(`/profile-posts/${postId}/delete`).test(page.text)) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Không xoá được bài trên tường này.');
+  }
+  const res = await writePost(site, `/profile-posts/${postId}/delete`, {
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/profile-posts/${postId}/`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true, deleted: true, profile_post_id: postId } };
+}
+
+// DELETE /profile-post-comments/{id}/ — remove a wall comment via /profile-posts/comments/<id>/delete.
+async function scrapeDeleteProfileComment({ site, request, commentId }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để xoá bình luận.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/profile-posts/comments/${commentId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(page.text);
+  if (!token || !new RegExp(`/profile-posts/comments/${commentId}/delete`).test(page.text)) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Không xoá được bình luận này.');
+  }
+  const res = await writePost(site, `/profile-posts/comments/${commentId}/delete`, {
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: new URL(page.url).pathname,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true, deleted: true, profile_post_comment_id: commentId } };
+}
+
+// POST /profile-posts/{id}/react + /profile-post-comments/{id}/react — XF reaction endpoint.
+async function scrapeReactProfileItem({ site, request, reactPath, body, query, itemId }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để thả cảm xúc.');
+  }
+  const reactionId = Number(body?.reaction_id ?? query?.reaction_id) || 0;
+  if (!reactionId) return fail(400, 'missing_reaction', 'Thiếu reaction_id.');
+  const jar = cookieJarFrom(request);
+  const home = await writeDoc(site, '/', jar);
+  const bad = challengeOrFail(home, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(home.text);
+  if (!token) return fail(502, 'scrape_write_failed', 'Không lấy được mã CSRF của voz.vn.');
+  const res = await writePost(site, `${reactPath}?reaction_id=${reactionId}`, {
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: '/',
+  }, jar, `${site}/`);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  if (!res.json || typeof res.json !== 'object') {
+    return fail(502, 'scrape_write_failed', 'voz.vn không trả về kết quả cảm xúc (có thể bị Cloudflare chặn).');
+  }
+  const newReactionId = Number(res.json.reactionId) || 0;
+  return {
+    ok: true,
+    status: 200,
+    payload: {
+      success: true,
+      action: newReactionId > 0 ? 'insert' : 'delete',
+      reaction_id: newReactionId,
+      content_id: itemId,
+      content_type: reactPath.includes('/comments/') ? 'profile_post_comment' : 'profile_post',
+    },
+  };
+}
+
 function scrapeWrite({ request, site, path, body, query, verb = 'POST', rawBody = null, contentType = '' }) {
   let m = null;
   if (verb === 'POST' && path === '/threads/') {
@@ -2527,6 +3018,24 @@ function scrapeWrite({ request, site, path, body, query, verb = 'POST', rawBody 
   }
   if (verb === 'POST' && (m = /^\/alerts\/(\d+)\/mark\/$/.exec(path))) {
     return scrapeMarkAlert({ site, request, alertId: Number(m[1]) });
+  }
+  if (verb === 'POST' && path === '/profile-posts/') {
+    return scrapeCreateProfilePost({ site, request, body: body || {} });
+  }
+  if (verb === 'POST' && path === '/profile-post-comments/') {
+    return scrapeCreateProfileComment({ site, request, body: body || {} });
+  }
+  if (verb === 'POST' && (m = /^\/profile-posts\/(\d+)\/react\/$/.exec(path))) {
+    return scrapeReactProfileItem({ site, request, reactPath: `/profile-posts/${m[1]}/react`, body: body || {}, query, itemId: Number(m[1]) });
+  }
+  if (verb === 'POST' && (m = /^\/profile-post-comments\/(\d+)\/react\/$/.exec(path))) {
+    return scrapeReactProfileItem({ site, request, reactPath: `/profile-posts/comments/${m[1]}/react`, body: body || {}, query, itemId: Number(m[1]) });
+  }
+  if (verb === 'DELETE' && (m = /^\/profile-posts\/(\d+)\/$/.exec(path))) {
+    return scrapeDeleteProfilePost({ site, request, postId: Number(m[1]) });
+  }
+  if (verb === 'DELETE' && (m = /^\/profile-post-comments\/(\d+)\/$/.exec(path))) {
+    return scrapeDeleteProfileComment({ site, request, commentId: Number(m[1]) });
   }
   return null;
 }
@@ -2629,14 +3138,52 @@ export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn'
     return { ok: true, status: 200, payload: parseFindUsers(res.text, q) };
   }
 
-  // /users/{id}/ — member page (redirects to /u/<name>.<id>/).
+  // /users/{id}/ — member page (redirects to /u/<name>.<id>/) + about page for bios.
   const userPath = /^\/users\/(\d+)\/$/.exec(path);
   if (userPath) {
-    const res = await fetchPage(site, request, `/members/${userPath[1]}/`);
+    const uid = Number(userPath[1]);
+    const [res, about] = await Promise.all([
+      fetchPage(site, request, `/members/${uid}/`),
+      fetchPage(site, request, `/members/${uid}/about`),
+    ]);
     const bad = challengeOrFail(res, request);
     if (bad) return bad;
-    return { ok: true, status: 200, payload: { user: parseUserProfile(res.text, Number(userPath[1])) } };
+    const user = parseUserProfile(res.text, uid);
+    if (about.ok && !isChallenge(about.status, about.text)) {
+      const extra = parseUserAbout(about.text);
+      for (const key of ['about', 'location', 'website', 'signature', 'signature_html', 'custom_fields']) {
+        if (extra[key] !== undefined) user[key] = extra[key];
+      }
+    }
+    return { ok: true, status: 200, payload: { user } };
   }
+
+  // /users/{id}/profile-posts?page=N — member wall (the member page / page-N).
+  const wallPath = /^\/users\/(\d+)\/profile-posts\/$/.exec(path);
+  if (wallPath) {
+    const uid = Number(wallPath[1]);
+    const first = await fetchPage(site, request, `/members/${uid}/`);
+    let res = first;
+    if (page > 1) {
+      const base = new URL(first.url || `${site}/members/${uid}/`).pathname.replace(/\/+$/, '');
+      res = await fetchPage(site, request, `${base}/page-${page}`);
+    }
+    const bad = challengeOrFail(res, request);
+    if (bad) return bad;
+    return { ok: true, status: 200, payload: parseProfilePosts(res.text, { ownerId: uid }) };
+  }
+
+  // /profile-posts/{id}/ — one wall post with its comments (voz resolves it onto the wall page).
+  const ppPath = /^\/profile-posts\/(\d+)\/$/.exec(path);
+  if (ppPath) return profilePostView({ site, request, postId: Number(ppPath[1]), page });
+
+  // /profile-posts/{id}/comments?page=N — comments only.
+  const ppCommentsPath = /^\/profile-posts\/(\d+)\/comments\/$/.exec(path);
+  if (ppCommentsPath) return profilePostView({ site, request, postId: Number(ppCommentsPath[1]), page, commentsOnly: true });
+
+  // /profile-post-comments/{id}/ — one comment (resolves its wall post through the redirect).
+  const ppcPath = /^\/profile-post-comments\/(\d+)\/$/.exec(path);
+  if (ppcPath) return profileCommentView({ site, request, commentId: Number(ppcPath[1]) });
 
   // /posts/{id}/reactions — reactor list page.
   const reactPath = /^\/posts\/(\d+)\/reactions\/$/.exec(path);
