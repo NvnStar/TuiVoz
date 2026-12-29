@@ -502,7 +502,18 @@ function rewritePostImages(html) {
       const isSmilie = /(?:^|\s)smilie(?:\s|$)/.test(cls);
       const w = isSmilie ? '' : attr(tag, 'width');
       const h = isSmilie ? '' : attr(tag, 'height');
-      return `<img src="${escAttr(real)}"${alt ? ` alt="${escAttr(alt)}"` : ''}${w ? ` width="${w}"` : ''}${h ? ` height="${h}"` : ''} class="${escAttr(cls)}">`;
+      // Keep a usable srcset (smilies: 1x + 2x); only absolute http(s) candidates survive.
+      const srcsetOut = attr(tag, 'srcset')
+        .split(',')
+        .map((part) => part.trim().split(/\s+/))
+        .map(([url, density]) => {
+          const resolved = resolveImageSrc(url);
+          if (!resolved) return '';
+          return density ? `${resolved} ${density}` : resolved;
+        })
+        .filter(Boolean)
+        .join(', ');
+      return `<img src="${escAttr(real)}"${srcsetOut ? ` srcset="${escAttr(srcsetOut)}"` : ''}${alt ? ` alt="${escAttr(alt)}"` : ''}${w ? ` width="${w}"` : ''}${h ? ` height="${h}"` : ''} class="${escAttr(cls)}">`;
     });
 }
 
@@ -1175,12 +1186,15 @@ export function parseSmilies(html) {
     if (!codes.length) continue;
     const title = stripTags(/class="dataList-mainRow"[^>]*>([\s\S]*?)<\/div>/.exec(row)?.[1] || '')
       || decodeEntities(attr(imgTag, 'alt'));
+    // popo smilies are 24×24, popopo (the big set) 48×48; the help table has no
+    // width/height attrs, so take the size from the folder name.
+    const size = /\/smilies\/popopo\//.test(src) ? 48 : 24;
     smilies.push({
       title,
       image_url: decodeEntities(src),
       image_url_2x: twoX ? decodeEntities(twoX) : '',
-      width: Number(attr(imgTag, 'width')) || 24,
-      height: Number(attr(imgTag, 'height')) || 24,
+      width: Number(attr(imgTag, 'width')) || size,
+      height: Number(attr(imgTag, 'height')) || size,
       codes,
     });
   }
