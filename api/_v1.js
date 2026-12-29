@@ -458,11 +458,13 @@ export async function handleV1(request, url, ctx) {
   };
 
   if (method === 'GET' && path === '/api/v1/source') {
-    return finish({ mode: resolveSourceMode(request), ...sourceStatus() });
+    const mode = resolveSourceMode(request);
+    return finish({ mode, ...sourceStatus(mode) });
   }
   if (method === 'POST' && path === '/api/v1/source/reset') {
     resetSourceBreaker();
-    return finish({ mode: resolveSourceMode(request), ...sourceStatus() });
+    const mode = resolveSourceMode(request);
+    return finish({ mode, ...sourceStatus(mode) });
   }
 
   // ── Auth / config ───────────────────────────────────────────────────

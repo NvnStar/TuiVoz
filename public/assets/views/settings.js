@@ -962,7 +962,10 @@ function wireApiSourceStatus() {
       return;
     }
     const retry = Number(data.retryAfterSeconds) || 0;
-    if (data.active === 'scrape') {
+    const mode = data.mode || 'scrape';
+    if (mode === 'scrape') {
+      statusEl.textContent = 'Đang cào HTML từ voz.vn (Scrapping) — không gọi REST API.';
+    } else if (data.active === 'scrape') {
       const hours = Math.max(1, Math.round(retry / 3600));
       statusEl.textContent = `REST API voz.vn đang bị chặn (HTTP ${data.lastRestStatus || 403}) — tự thử lại sau ${hours} giờ.`;
     } else {

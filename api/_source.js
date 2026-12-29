@@ -3,7 +3,9 @@
 import { scrapeXf, isChallenge } from './_scrape.js';
 
 export const API_SOURCE_MODES = ['auto', 'api', 'scrape'];
-export const API_SOURCE_DEFAULT = 'auto';
+// Scrape is the default: voz's REST API is blocked by Cloudflare, so requests go
+// straight to the HTML scraper unless the caller picks auto/api.
+export const API_SOURCE_DEFAULT = 'scrape';
 // "Tự động" retries voz's REST API once a day after Cloudflare starts blocking it.
 export const BLOCK_RETRY_MS = 24 * 60 * 60 * 1000;
 const TRANSIENT_RETRY_MS = 5 * 60 * 1000;
@@ -25,7 +27,7 @@ function cookieValue(header, name) {
   }
 }
 
-// Header (web SPA) > cookie > env pin > 'auto'.
+// Header (web SPA) > cookie > env pin > 'scrape'.
 export function resolveSourceMode(request) {
   const header = String(request?.headers?.get('x-tuivoz-source') || '').trim().toLowerCase();
   if (API_SOURCE_MODES.includes(header)) return header;
@@ -91,10 +93,12 @@ export function resetSourceBreaker() {
   breaker.checkedAt = Date.now();
 }
 
-export function sourceStatus() {
+export function sourceStatus(mode = API_SOURCE_DEFAULT) {
   const retryAfter = retryAfterSeconds();
+  // 'scrape' mode never touches REST; 'auto' only when the breaker tripped; 'api' always REST.
+  const usingScrape = mode === 'scrape' || (mode === 'auto' && retryAfter > 0);
   return {
-    active: retryAfter > 0 ? 'scrape' : 'rest',
+    active: usingScrape ? 'scrape' : 'rest',
     restDownUntil: breaker.restDownUntil || 0,
     retryAfterSeconds: retryAfter,
     lastRestStatus: breaker.lastRestStatus,

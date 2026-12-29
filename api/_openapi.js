@@ -50,7 +50,7 @@ export function openApiSpec(origin) {
           operationId: 'getSourceStatus',
           summary: 'Data source status (REST API vs HTML scrape fallback)',
           description: 'Reports whether voz.vn REST API is usable or the server is scraping HTML instead. '
-            + 'Request header X-TuiVoz-Source: auto|api|scrape picks the mode per request; '
+            + 'Request header X-TuiVoz-Source: auto|api|scrape picks the mode per request (default scrape); '
             + 'response header X-TuiVoz-Source echoes the transport used.',
           security: [],
           responses: { 200: ok('{ mode, active, restDownUntil, retryAfterSeconds, lastRestStatus, reason }') },

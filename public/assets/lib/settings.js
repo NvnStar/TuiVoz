@@ -33,8 +33,9 @@ export function normalizeShortcut(raw) {
 }
 
 // "Hệ thống call API": auto = REST first then HTML scrape, REST retried after 24h.
+// Default is Scrapping (voz's REST API is blocked by Cloudflare).
 export const API_SOURCE_MODES = ['auto', 'api', 'scrape'];
-export const API_SOURCE_DEFAULT = 'auto';
+export const API_SOURCE_DEFAULT = 'scrape';
 export const API_SOURCE_LABELS = {
   auto: 'Tự động',
   api: 'API',
