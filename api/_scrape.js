@@ -576,6 +576,12 @@ function rgbToHex(value) {
 
 // BBCode derived from the rendered signature HTML so clients that read the REST
 // `user.signature` field (Android, MCP) render signatures too.
+// /attachments/<name>.<id>/ (voz) or /attachments/<dir>/<file>?hash= (data.voz.vn) → id.
+function attachmentIdFromUrl(url) {
+  const m = /\/attachments\/(?:[^/?#]*\.)?(\d+)\/?(?:[?#]|$)/.exec(String(url || ''));
+  return m ? Number(m[1]) : 0;
+}
+
 function signatureBbcode(html) {
   const knownColors = ['red', 'green', 'blue', 'orange', 'yellow', 'purple', 'pink', 'brown', 'gray', 'grey', 'black', 'white', 'teal', 'navy', 'cyan'];
   const out = [];
@@ -606,20 +612,48 @@ function signatureBbcode(html) {
   };
   const token = /<(\/?)([a-z0-9]+)([^>]*)>|([^<]+)/gi;
   let m;
+  // Inside the lead <a class="quote-source"> the author already rides in the QUOTE arg.
+  let skipAnchor = 0;
+  let trimAfterQuote = false;
   const push = (opens, closes) => {
     stack.push({ opens, closes });
     for (const o of opens) out.push(o);
   };
   while ((m = token.exec(html))) {
     if (m[4] !== undefined) {
+      if (skipAnchor > 0) continue;
+      let text = decodeEntities(m[4]).replace(/\s+/g, ' ');
+      if (trimAfterQuote) {
+        trimAfterQuote = false;
+        text = text.replace(/^ /, '');
+      }
+      if (!text) continue;
       // A literal '[' in text would open an unclosed BBCode tag in TuiVoz's parser
       // (it duplicates the rest); a zero-width space after it keeps it text.
-      out.push(decodeEntities(m[4]).replace(/\s+/g, ' ').replace(/\[/g, '[\u200b'));
+      out.push(text.replace(/\[/g, '[\u200b'));
       continue;
     }
     const closing = m[1] === '/';
     const tag = m[2].toLowerCase();
     const attrs = m[3] || '';
+    if (skipAnchor > 0) {
+      // The close tag carries no class, so match it by name only.
+      if (closing && tag === 'a') skipAnchor = 0;
+      continue;
+    }
+    if (tag === 'a' && !closing && /quote-source/.test(attr(attrs, 'class'))) {
+      skipAnchor = 1;
+      continue;
+    }
+    // Inline attachment image: voz wraps it in <a class="js-lbImage" href="/attachments/<slug>.<id>/">.
+    if (tag === 'a' && !closing && /js-lbImage/.test(attr(attrs, 'class'))) {
+      const attId = attachmentIdFromUrl(attr(attrs, 'href'));
+      if (attId) {
+        out.push(`[ATTACH]${attId}[/ATTACH]`);
+        skipAnchor = 1;
+        continue;
+      }
+    }
     if (tag === 'br') {
       if (!closing) out.push('\n');
       continue;
@@ -631,10 +665,13 @@ function signatureBbcode(html) {
       if (/smilie/.test(cls)) out.push(alt || '');
       else {
         const src = attr(attrs, 'src');
-        if (/^https?:\/\//i.test(src)) out.push(`[IMG]${src}[/IMG]`);
+        const attId = attachmentIdFromUrl(src);
+        if (attId) out.push(`[ATTACH]${attId}[/ATTACH]`);
+        else if (/^https?:\/\//i.test(src)) out.push(`[IMG]${src}[/IMG]`);
       }
       continue;
     }
+    trimAfterQuote = false;
     if (closing) {
       const entry = stack.pop();
       if (entry) for (const close of [...entry.closes].reverse()) out.push(close);
@@ -661,7 +698,13 @@ function signatureBbcode(html) {
       const safe = /^https?:\/\//i.test(href);
       push(safe ? [`[URL='${href}']`] : [], safe ? ['[/URL]'] : []);
     } else if (tag === 'blockquote') {
-      push(['[QUOTE]'], ['[/QUOTE]']);
+      const qname = attr(attrs, 'data-name').replace(/"/g, '').trim();
+      const after = html.slice(token.lastIndex, token.lastIndex + 400);
+      const qpid = Number((/<a\b[^>]*class="[^"]*quote-source[^"]*"[^>]*href="\/(?:p|posts)\/(\d+)\//.exec(after)
+        || /<a\b[^>]*href="\/(?:p|posts)\/(\d+)\/"[^>]*class="[^"]*quote-source[^"]*"/.exec(after) || [])[1]) || 0;
+      const arg = qname && qpid ? `="${qname}, post: ${qpid}"` : qname ? `="${qname}"` : '';
+      push([`[QUOTE${arg}]`], ['[/QUOTE]']);
+      trimAfterQuote = true;
     } else if (tag === 'ul' || tag === 'ol') {
       push(['[LIST]'], ['[/LIST]']);
     } else if (tag === 'li') {
@@ -809,7 +852,9 @@ function parsePostPart(part) {
     const wrap = part.indexOf('<div class="bbWrapper">', bodyIdx);
     if (wrap >= 0) parsedHtml = normalizeQuotes(rewritePostImages(balancedDiv(part, wrap)));
   }
-  const message = htmlToText(parsedHtml);
+  // REST's `message` is BBCode: inline edit re-fills the editor from it and voz
+  // reparses it on save — plain text would drop quotes, bold, links, images, attachments.
+  const message = signatureBbcode(parsedHtml);
 
   const numMatch = /rel="nofollow">\s*#(\d+)\s*<\/a>/.exec(part) || /class="message-postNumber"[^>]*>#(\d+)/.exec(part);
   const position = numMatch ? Number(numMatch[1]) - 1 : null;
@@ -998,7 +1043,7 @@ function parseConversationMessagePart(part) {
     username,
     message_date: timeFromTag(dateTag),
     last_edit_date: lastEdit ? timeFromTag(/<time\b[^>]*>/i.exec(lastEdit)?.[0] || '') : 0,
-    message: htmlToText(parsedHtml),
+    message: signatureBbcode(parsedHtml),
     message_parsed: parsedHtml,
     can_edit: /actionBar-action--edit|data-xf-click="edit"/.test(part),
     Attachments: parseAttachments(part),
@@ -1426,6 +1471,7 @@ async function scrapeReply({ site, request, threadId, body }) {
     _xfWithData: 1,
     _xfRequestUri: new URL(page.url).pathname,
   };
+  attachUploadFields(payload, body?.attachment_key, { thread_id: threadId });
   const res = await writePost(site, action, payload, jar, page.url);
   const err = writeError(res);
   if (err) return writeFailure(res, err);
@@ -1566,13 +1612,15 @@ async function scrapeEditPost({ site, request, postId, body }) {
     const why = htmlErrorText(page.text);
     return fail(403, 'scrape_write_denied', why || 'Không sửa được bài viết này (hết hạn sửa hoặc không phải bài của bạn).');
   }
-  const res = await writePost(site, decodeEntities(formAction), {
+  const editPayload = {
     message,
     _xfToken: token,
     _xfResponseType: 'json',
     _xfWithData: 1,
     _xfRequestUri: `/posts/${postId}/edit`,
-  }, jar, page.url);
+  };
+  attachUploadFields(editPayload, body?.attachment_key, { post_id: postId });
+  const res = await writePost(site, decodeEntities(formAction), editPayload, jar, page.url);
   const err = writeError(res);
   if (err) return writeFailure(res, err);
   const back = await writeDoc(site, `/p/${postId}/`, jar);
@@ -1589,29 +1637,362 @@ async function scrapeEditPost({ site, request, postId, body }) {
   return { ok: true, status: 200, payload: { post, pagination } };
 }
 
-function scrapeWrite({ request, site, path, body, query }) {
+
+// ── Attachments (upload / key / delete) ─────────────────────────────────────
+
+// Opaque attachment key: the client only round-trips it; it carries the voz
+// attachment_hash + context so upload and the final add-reply/edit share it.
+function b64uEncodeJson(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64uDecodeJson(str) {
+  try {
+    const pad = str.length % 4 ? '='.repeat(4 - (str.length % 4)) : '';
+    const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+}
+
+function encodeAttachmentKey(context, type, hash) {
+  return b64uEncodeJson({ v: 1, t: type || 'post', c: context, h: hash });
+}
+
+function decodeAttachmentKey(key) {
+  const data = b64uDecodeJson(String(key || '').trim());
+  if (!data || data.v !== 1 || !data.h || !data.c) return null;
+  return data;
+}
+
+// Files uploaded during this compose session share the key's attachment_hash; voz
+// only links them to the post when the add-reply/edit payload carries it.
+function attachUploadFields(payload, attachmentKey, fallbackContext) {
+  if (!attachmentKey) return payload;
+  const key = decodeAttachmentKey(attachmentKey);
+  if (!key) return payload;
+  payload.attachment_hash = key.h;
+  payload.attachment_hash_combined = JSON.stringify({ type: key.t || 'post', context: key.c || fallbackContext, hash: key.h });
+  return payload;
+}
+
+function contextValue(body, name) {
+  const direct = body?.[`context[${name}]`];
+  const nested = body?.context && typeof body.context === 'object' ? body.context[name] : undefined;
+  const value = direct !== undefined ? direct : nested;
+  return Number(value) > 0 ? Number(value) : 0;
+}
+
+async function writeUpload(site, path, formData, jar, referer) {
+  const headers = {
+    'User-Agent': BROWSER_UA,
+    Origin: site,
+    Referer: referer || `${site}/`,
+    ...XHR_HEADERS,
+  };
+  const cookie = jarHeader(jar);
+  if (cookie) headers.Cookie = cookie;
+  try {
+    const res = await fetch(`${site}${path}`, { method: 'POST', headers, body: formData, redirect: 'manual' });
+    const text = await res.text();
+    absorbSetCookies(res, jar);
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    return { ok: res.ok, status: res.status, text, json, location: res.headers.get('location') || '' };
+  } catch {
+    return { ok: false, status: 502, text: '', json: null, location: '' };
+  }
+}
+
+// POST /attachments/new-key — mint a scrape attachment key for the context.
+async function scrapeAttachmentKey({ site, request, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đính kèm tệp.');
+  }
+  const type = String(body?.type || 'post');
+  const threadId = contextValue(body, 'thread_id');
+  const postId = contextValue(body, 'post_id');
+  const nodeId = contextValue(body, 'node_id');
+  if (!threadId && !postId && !nodeId) {
+    return fail(501, 'scrape_unsupported', 'Chế độ cào HTML chưa hỗ trợ đính kèm cho ngữ cảnh này.');
+  }
+  const jar = cookieJarFrom(request);
+  const pagePath = postId ? `/posts/${postId}/edit` : nodeId ? `/forums/${nodeId}/post-thread` : `/t/${threadId}/`;
+  const page = await writeDoc(site, pagePath, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  if (/\/login(\/|\?|$)/.test(page.url || '')) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đính kèm tệp.');
+  }
+  const hash = /name="attachment_hash"\s+value="([^"]+)"/.exec(page.text)?.[1] || '';
+  if (!hash) return fail(403, 'scrape_write_denied', 'Không mở được biểu mẫu đính kèm của voz.');
+  const context = postId ? { post_id: postId } : nodeId ? { node_id: nodeId } : { thread_id: threadId };
+  return { ok: true, status: 200, payload: { key: encodeAttachmentKey(context, type, hash) } };
+}
+
+// POST /attachments (multipart: key + attachment) — relay to voz's upload endpoint.
+async function scrapeAttachmentUpload({ site, request, rawBody, contentType }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đính kèm tệp.');
+  }
+  if (!rawBody || !/multipart\/form-data/i.test(String(contentType || ''))) {
+    return fail(400, 'invalid_content_type', 'Cần multipart/form-data (key + attachment).');
+  }
+  let form;
+  try {
+    const parsable = new Request('https://upload.local/', {
+      method: 'POST',
+      headers: { 'content-type': contentType },
+      body: rawBody,
+    });
+    form = await parsable.formData();
+  } catch {
+    return fail(400, 'invalid_body', 'Không đọc được dữ liệu multipart.');
+  }
+  const key = decodeAttachmentKey(form.get('key'));
+  const file = form.get('attachment') || form.get('upload') || form.get('file');
+  if (!key) return fail(400, 'invalid_key', 'Thiếu hoặc sai attachment key.');
+  if (!file || typeof file === 'string') return fail(400, 'missing_file', 'Thiếu tệp đính kèm.');
+  const threadId = Number(key.c?.thread_id) || 0;
+  const postId = Number(key.c?.post_id) || 0;
+  const nodeId = Number(key.c?.node_id) || 0;
+  const jar = cookieJarFrom(request);
+  const pagePath = postId ? `/posts/${postId}/edit` : nodeId ? `/forums/${nodeId}/post-thread` : `/t/${threadId}/`;
+  const page = await writeDoc(site, pagePath, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(page.text);
+  if (!token) return fail(403, 'scrape_write_denied', 'Không lấy được mã CSRF của voz.vn.');
+  const contextQuery = postId ? `context[post_id]=${postId}` : nodeId ? `context[node_id]=${nodeId}` : `context[thread_id]=${threadId}`;
+  const uploadPath = `/attachments/upload?type=${encodeURIComponent(key.t || 'post')}&${contextQuery}`
+    + `&hash=${encodeURIComponent(key.h)}&_xfToken=${encodeURIComponent(token)}&_xfResponseType=json&_xfWithData=1`;
+  const uploadForm = new FormData();
+  const filename = typeof file.name === 'string' && file.name ? file.name : 'attachment';
+  uploadForm.append('upload', file, filename);
+  const res = await writeUpload(site, uploadPath, uploadForm, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  if (!res.json || !res.json.attachment) {
+    return fail(502, 'scrape_write_failed', 'voz.vn không trả về thông tin tệp đã tải lên.');
+  }
+  return { ok: true, status: 200, payload: res.json };
+}
+
+// DELETE /attachments/{id}?key= — remove an upload (key gives hash + context).
+async function scrapeAttachmentDelete({ site, request, attachmentId, query, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để xoá tệp đính kèm.');
+  }
+  const key = decodeAttachmentKey(query?.key ?? body?.key);
+  if (!key) return fail(400, 'invalid_key', 'Thiếu hoặc sai attachment key.');
+  const threadId = Number(key.c?.thread_id) || 0;
+  const postId = Number(key.c?.post_id) || 0;
+  const nodeId = Number(key.c?.node_id) || 0;
+  const jar = cookieJarFrom(request);
+  const pagePath = postId ? `/posts/${postId}/edit` : nodeId ? `/forums/${nodeId}/post-thread` : `/t/${threadId}/`;
+  const page = await writeDoc(site, pagePath, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(page.text);
+  if (!token) return fail(403, 'scrape_write_denied', 'Không lấy được mã CSRF của voz.vn.');
+  const contextQuery = postId ? `context[post_id]=${postId}` : nodeId ? `context[node_id]=${nodeId}` : `context[thread_id]=${threadId}`;
+  const uploadPath = `/attachments/upload?type=${encodeURIComponent(key.t || 'post')}&${contextQuery}`
+    + `&hash=${encodeURIComponent(key.h)}&_xfToken=${encodeURIComponent(token)}&_xfResponseType=json&_xfWithData=1`;
+  const res = await writePost(site, uploadPath, {
+    delete: attachmentId,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: new URL(page.url).pathname,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true, deleted: true, attachment_id: attachmentId } };
+}
+
+// ── Post delete + DM message edit ───────────────────────────────────────────
+
+// DELETE /posts/{id} — voz deletes via POST /p/{id}/delete + that page's token.
+async function scrapeDeletePost({ site, request, postId }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để xoá bài viết.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/p/${postId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(page.text);
+  if (!token || /data-template="error"/.test(page.text)) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Không xoá được bài viết này.');
+  }
+  const res = await writePost(site, `/p/${postId}/delete`, {
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/p/${postId}/`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true, deleted: true, post_id: postId } };
+}
+
+// POST /conversation-messages/{id} — edit a DM message via /direct-messages/replies/{id}/edit.
+async function scrapeEditConversationMessage({ site, request, messageId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để sửa tin nhắn.');
+  }
+  const message = String(body?.message ?? '');
+  if (!message.trim()) return fail(400, 'empty_message', 'Nội dung tin nhắn trống.');
+  const jar = cookieJarFrom(request);
+  const editPath = `/direct-messages/replies/${messageId}/edit`;
+  const page = await writeDoc(site, editPath, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(page.text);
+  if (!token || !/data-template="conversation_message_edit"/.test(page.text)) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Không sửa được tin nhắn này (quá hạn hoặc không phải tin của bạn).');
+  }
+  const res = await writePost(site, editPath, {
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: editPath,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  // The reply redirect points at /direct-messages/replies/<id>/ which resolves to the
+  // conversation page; read it back so the stored message is returned.
+  const target = String(res.json?.redirect || res.json?._redirect || res.location || '');
+  let doc = null;
+  if (target) {
+    try {
+      doc = await writeDoc(site, new URL(target, site).pathname, jar);
+    } catch {
+      doc = null;
+    }
+  }
+  const convId = Number(/\/direct-messages\/(?:[^/"]*\.)?(\d+)/.exec(doc?.url || '')?.[1]) || 0;
+  const parsed = doc ? parseConversation(doc.text, convId) : { messages: [], pagination: null };
+  const stored = parsed.messages.find((msg) => msg.message_id === messageId)
+    || {
+      message_id: messageId,
+      conversation_id: convId,
+      message,
+      message_parsed: '',
+      last_edit_date: Math.floor(Date.now() / 1000),
+    };
+  return { ok: true, status: 200, payload: { message: stored, pagination: parsed.pagination } };
+}
+
+
+// POST /threads/ — create a thread through voz's "Đăng chủ đề" form.
+async function scrapeCreateThread({ site, request, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đăng chủ đề.');
+  }
+  const nodeId = Number(body?.node_id) || 0;
+  const title = String(body?.title ?? '').trim();
+  const message = String(body?.message ?? '');
+  if (!nodeId) return fail(400, 'missing_node', 'Thiếu node_id.');
+  if (!title) return fail(400, 'empty_title', 'Tiêu đề chủ đề trống.');
+  if (!message.trim()) return fail(400, 'empty_message', 'Nội dung bài viết trống.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/forums/${nodeId}/post-thread`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  if (/\/login(\/|\?|$)/.test(page.url || '')) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đăng chủ đề.');
+  }
+  const formAction = /<form\b[^>]*action="([^"]*\/post-thread)"[^>]*>/i.exec(page.text)?.[1] || '';
+  const token = xfTokenFrom(page.text);
+  if (!formAction || !token) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Bạn không có quyền đăng chủ đề ở chuyên mục này.');
+  }
+  const payload = {
+    title,
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: new URL(page.url).pathname,
+  };
+  const prefixId = Number(body?.prefix_id);
+  if (prefixId > 0) payload.prefix_id = prefixId;
+  if (body?.attachment_key) {
+    attachUploadFields(payload, body.attachment_key, { node_id: nodeId });
+  } else {
+    const hash = /name="attachment_hash"\s+value="([^"]+)"/.exec(page.text)?.[1] || '';
+    const combined = /name="attachment_hash_combined"\s+value="([^"]+)"/.exec(page.text)?.[1] || '';
+    if (hash) payload.attachment_hash = hash;
+    if (combined) payload.attachment_hash_combined = decodeEntities(combined);
+  }
+  const res = await writePost(site, decodeEntities(formAction), payload, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  const target = String(res.json?.redirect || res.json?._redirect || res.location || '');
+  let threadId = Number(/\/t\/(?:[^/"]*\.)?(\d+)/.exec(target)?.[1]) || 0;
+  if (!threadId) {
+    // Some builds redirect to the first post (/p/<id>/); resolve through it.
+    const pid = postIdFromTarget(target);
+    if (pid) {
+      const back = await writeDoc(site, `/p/${pid}/`, jar);
+      threadId = Number(/\/t\/(?:[^/"]*\.)?(\d+)/.exec(back.url || '')?.[1]) || 0;
+    }
+  }
+  if (!threadId) return fail(502, 'scrape_write_failed', 'voz.vn đã nhận chủ đề mới nhưng không đọc được đường dẫn.');
+  const threadDoc = await writeDoc(site, `/t/${threadId}/`, jar);
+  const parsed = parseThread(threadDoc.text, threadId);
+  return { ok: true, status: 200, payload: { thread: parsed.thread, pagination: parsed.pagination } };
+}
+
+function scrapeWrite({ request, site, path, body, query, verb = 'POST', rawBody = null, contentType = '' }) {
   let m = null;
-  if (path === '/posts/') {
+  if (verb === 'POST' && path === '/threads/') {
+    return scrapeCreateThread({ site, request, body: body || {} });
+  }
+  if (verb === 'POST' && path === '/posts/') {
     const threadId = Number(body?.thread_id) || 0;
     if (!threadId) return Promise.resolve(fail(400, 'missing_thread', 'Thiếu thread_id.'));
     return scrapeReply({ site, request, threadId, body });
   }
   if ((m = /^\/posts\/(\d+)\/$/.exec(path))) {
-    return scrapeEditPost({ site, request, postId: Number(m[1]), body: body || {} });
+    if (verb === 'DELETE') return scrapeDeletePost({ site, request, postId: Number(m[1]) });
+    if (verb === 'POST') return scrapeEditPost({ site, request, postId: Number(m[1]), body: body || {} });
+    return null;
   }
-  if ((m = /^\/posts\/(\d+)\/react\/$/.exec(path))) {
+  if (verb === 'POST' && (m = /^\/posts\/(\d+)\/react\/$/.exec(path))) {
     return scrapeReact({ site, request, postId: Number(m[1]), body: body || {}, query });
   }
-  if (path === '/conversation-messages/') {
+  if (verb === 'POST' && path === '/conversation-messages/') {
     const conversationId = Number(body?.conversation_id) || 0;
     if (!conversationId) return Promise.resolve(fail(400, 'missing_conversation', 'Thiếu conversation_id.'));
     return scrapeConversationReply({ site, request, conversationId, body });
+  }
+  if (verb === 'POST' && (m = /^\/conversation-messages\/(\d+)\/$/.exec(path))) {
+    return scrapeEditConversationMessage({ site, request, messageId: Number(m[1]), body: body || {} });
+  }
+  if (verb === 'POST' && path === '/attachments/new-key/') {
+    return scrapeAttachmentKey({ site, request, body: body || {} });
+  }
+  if (verb === 'POST' && path === '/attachments/') {
+    return scrapeAttachmentUpload({ site, request, rawBody, contentType });
+  }
+  if ((m = /^\/attachments\/(\d+)\/$/.exec(path))) {
+    if (verb === 'DELETE') return scrapeAttachmentDelete({ site, request, attachmentId: Number(m[1]), query, body });
+    return null;
   }
   return null;
 }
 
 // Normalise "/threads/123?x=1" + query object into a voz HTML path.
-export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn', method = 'GET', body = null, forumCookie = '' }) {
+export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn', method = 'GET', body = null, forumCookie = '', rawBody = null, contentType = '' }) {
   const verb = String(method || 'GET').toUpperCase();
   // A stored forum cookie (app session) stands in when the request carries none.
   if (forumCookie && request && !(request.headers.get('x-forum-cookie') || '').trim()) {
@@ -1623,8 +2004,8 @@ export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn'
   const path = `${raw}/`;
   const page = Math.max(1, Number(query?.page) || 1);
   if (verb !== 'GET' && verb !== 'HEAD') {
-    if (verb === 'POST') {
-      const written = await scrapeWrite({ request, site, path, body, query });
+    if (verb === 'POST' || verb === 'DELETE') {
+      const written = await scrapeWrite({ request, site, path, body, query, verb, rawBody, contentType });
       if (written) return written;
     }
     return fail(503, 'scrape_read_only', 'Chế độ cào HTML chỉ đọc được dữ liệu; REST API voz.vn đang bị chặn.');

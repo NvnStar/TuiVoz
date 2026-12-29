@@ -256,6 +256,8 @@ async function callXf(ctx, session, xfPath, { method = 'GET', query, body, json,
     method,
     body: json !== undefined ? json : (body !== undefined ? body : null),
     forumCookie: sessionForumCookie(session),
+    rawBody: rawBody !== undefined ? rawBody : null,
+    contentType: contentType || '',
   });
   if (!transport.rest) return scrapeHere();
   let payloadBody;

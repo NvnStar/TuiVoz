@@ -656,13 +656,18 @@ async function handleProxy(request, url, session) {
     }
     return null;
   };
+  // Multipart bodies (attachment upload) ride through untouched.
+  const requestType = (request.headers.get('content-type') || '').toLowerCase();
+  const isMultipart = requestType.includes('multipart/form-data');
   const scrapeProxy = async () => scrapeCall({
     request,
     xfPath: sub,
     query: queryFromSearch(url.search),
     site: SITE,
     method,
-    body: proxyBody(),
+    body: isMultipart ? null : proxyBody(),
+    rawBody: isMultipart ? bodyBuffer : null,
+    contentType: isMultipart ? (request.headers.get('content-type') || '') : '',
   });
   const respondScraped = (scraped) => {
     const headers = withSource(sessionHeaders(new Headers()), 'scrape');
