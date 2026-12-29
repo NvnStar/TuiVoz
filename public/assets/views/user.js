@@ -120,10 +120,35 @@ function commentHtml(comment) {
     </div>`;
 }
 
+// Wall comment box (voz shows it under every profile post when the viewer can comment).
+function commentFormHtml(post) {
+  if (!state.loggedIn || post.can_comment === false) return '';
+  const pid = Number(post.profile_post_id);
+  return `
+    <div class="message-responseRow js-ppCommentRow">
+      <form class="comment js-pp-comment-form" data-post="${pid}" action="/profile-posts/${pid}/add-comment" method="post">
+        <div class="comment-inner">
+          <div class="comment-main">
+            <div class="comment-content">
+              <div class="comment-contentWrapper">
+                <textarea class="input js-pp-comment-input" name="message" rows="1" placeholder="Viết bình luận…" aria-label="Viết bình luận"></textarea>
+              </div>
+            </div>
+            <div class="formButtonGroup formButtonGroup--simple">
+              <div class="formButtonGroup-primary"><button type="submit" class="button button--primary button--small"><span class="button-text">Đăng bình luận</span></button></div>
+            </div>
+          </div>
+        </div>
+      </form>
+    </div>`;
+}
+
 function profilePostMessageHtml(post) {
   const author = post.User || { user_id: post.user_id, username: post.username };
   const latest = post.LatestComments || post.latest_comments || [];
   const hidden = Math.max(0, (post.comment_count || 0) - latest.length);
+  // voz HTML only embeds the newest comments; has_more_comments flags the older ones.
+  const hasMore = !!post.has_more_comments;
   return `
     <article class="message message--simple" id="profile-post-${post.profile_post_id}">
       <span class="u-anchorTarget"></span>
@@ -153,10 +178,11 @@ function profilePostMessageHtml(post) {
               </div>
             </div>
             <footer class="message-footer">
-              <section class="message-responses">
+              <section class="message-responses" data-pp-comments="${post.profile_post_id}">
                 ${hidden > 0 ? `<div class="message-responseRow u-jsOnly"><a href="/pp/${post.profile_post_id}">Xem ${num(hidden)} bình luận trước…</a></div>` : ''}
+                ${hasMore ? `<div class="message-responseRow u-jsOnly js-ppMoreRow"><a href="/pp/${post.profile_post_id}" class="js-pp-load-comments" data-post="${post.profile_post_id}">Xem các bình luận trước…</a></div>` : ''}
                 ${latest.map(commentHtml).join('')}
-                ${post.comment_count > latest.length ? '' : ''}
+                ${commentFormHtml(post)}
               </section>
             </footer>
           </div>
@@ -295,6 +321,66 @@ function wireWallForm(user) {
   });
 }
 
+// Wall comments: load the older ones inline and post new comments without leaving the page.
+function wireWallComments(root = app) {
+  root.querySelectorAll('.js-pp-load-comments').forEach((link) => {
+    link.addEventListener('click', async (event) => {
+      event.preventDefault();
+      const postId = Number(link.dataset.post) || 0;
+      const section = link.closest('.message-responses');
+      if (!postId || !section) return;
+      const label = link.textContent;
+      link.textContent = 'Đang tải…';
+      try {
+        const all = [];
+        for (let page = 1; page <= 30; page++) {
+          const res = await api.profilePostComments(postId, page);
+          all.push(...(res.comments || []));
+          if (page >= (Number(res.pagination?.last_page) || 1)) break;
+        }
+        // Keep the comment box row; swap the rest of the list for the full comment set.
+        section.querySelectorAll(':scope > .message-responseRow:not(.js-ppCommentRow)').forEach((node) => node.remove());
+        const holder = section.querySelector('.js-ppCommentRow');
+        const html = all.map(commentHtml).join('');
+        if (holder) holder.insertAdjacentHTML('beforebegin', html);
+        else section.insertAdjacentHTML('beforeend', html);
+        wireMemberTooltips(section, all.map((c) => c.User).filter(Boolean));
+        registerAttachments(all);
+      } catch (err) {
+        link.textContent = label;
+        toast(err.message || 'Không tải được bình luận', true);
+      }
+    });
+  });
+  root.querySelectorAll('.js-pp-comment-form').forEach((form) => {
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const postId = Number(form.dataset.post) || 0;
+      const input = form.querySelector('.js-pp-comment-input');
+      const message = input.value.trim();
+      if (!message) return toast('Nội dung bình luận trống', true);
+      const submit = form.querySelector('[type=submit]');
+      submit.disabled = true;
+      try {
+        const res = await api.createProfilePostComment(postId, message);
+        const comment = res.comment || res.profile_post_comment || res;
+        input.value = '';
+        const row = form.closest('.js-ppCommentRow');
+        if (comment?.profile_post_comment_id && row) {
+          row.insertAdjacentHTML('beforebegin', commentHtml(comment));
+          registerAttachments([comment]);
+          wireMemberTooltips(row.previousElementSibling, [comment.User].filter(Boolean));
+        }
+        toast('Đã gửi bình luận');
+      } catch (err) {
+        toast(err.message || 'Gửi bình luận thất bại', true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  });
+}
+
 // voz tab href: base for wall, /<slug> otherwise.
 function memberTabUrl(user, tab) {
   const base = userPath(user);
@@ -324,6 +410,7 @@ export async function viewUser(userId, params = new URLSearchParams(), tabSlug =
     wirePageJump((p) => `${profile}?${new URLSearchParams({ page: String(p) })}`);
     wireEditor(app);
     wireWallForm(user);
+    wireWallComments(app);
     wireMemberTooltips(app, [user]);
     wireThreadRowBans(app, [user]);
     // "smart" mode marks only the opened member.
@@ -357,11 +444,12 @@ export async function viewProfilePost(postId, page = 1, anchorId = '') {
       <div class="block block--messages">
         <div class="block-header">Bài trên tường của ${esc(owner.username || '')}</div>
         <div class="block-body">
-          ${profilePostMessageHtml({ ...post, LatestComments: comments })}
+          ${profilePostMessageHtml({ ...post, LatestComments: comments, has_more_comments: false })}
         </div>
         ${pagination(res.pagination, (p) => `/pp/${postId}?page=${p}`)}
       </div>`;
     wirePageJump((p) => `/pp/${postId}?page=${p}`);
+    wireWallComments(app);
     wireMemberTooltips(app, [post.User, owner, ...comments.map((c) => c.User).filter(Boolean)]);
     wireThreadRowBans(app, [post.User, owner, ...comments.map((c) => c.User).filter(Boolean)]);
     if (anchorId) document.getElementById(anchorId)?.scrollIntoView({ block: 'start' });

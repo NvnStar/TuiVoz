@@ -205,6 +205,9 @@ export function parseProfilePostBlock(block) {
     latest_comments: comments,
     LatestComments: comments,
     can_comment: canComment,
+    // voz renders the last few comments inline and a load-previous link for the rest;
+    // comment_count then only counts the inline ones, so flag that older ones exist.
+    ...(loader ? { has_more_comments: true } : {}),
     User: { user_id: userId, username, avatar_urls: avatarUrls(/^https?:\/\//i.test(avatarUrl) ? avatarUrl : '') },
   };
   return { post, loaderBefore: loader ? Number(loader[1]) : 0 };

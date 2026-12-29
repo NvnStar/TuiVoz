@@ -181,7 +181,10 @@ export function memberActivityRow(post, thread, snippetText, perPage) {
 export function profilePostCommentRow(item, ownerName) {
   const c = item.result || item;
   const author = c.User || { user_id: c.user_id, username: c.username };
+  const cid = c.profile_post_comment_id || c.comment_id || c.id;
   const postId = c.profile_post_id || c.ProfilePost?.profile_post_id;
+  // Search rows of wall comments carry no parent id → the comment permalink resolves it.
+  const href = postId ? `/pp/${postId}` : (cid ? `/profile-posts/comments/${cid}/` : '/');
   const title = ownerName ? `Bài trên tường của ${ownerName}` : 'Bài trên tường';
   const kind = item.type === 'profile_post' ? 'Profile post' : 'Profile post comment';
   const parts = [
@@ -196,7 +199,7 @@ export function profilePostCommentRow(item, ownerName) {
           <a href="${userPath(author)}" class="avatar avatar--s">${avatarMarkup(author, 's')}</a>
         </span>
         <div class="contentRow-main">
-          <h3 class="contentRow-title"><a href="/pp/${postId}">${esc(title)}</a></h3>
+          <h3 class="contentRow-title"><a href="${href}">${esc(title)}</a></h3>
           <div class="contentRow-snippet">${esc(bbcodeToPlain(c.message || '').replace(/\s+/g, ' ').slice(0, 240))}</div>
           <div class="contentRow-minor contentRow-minor--hideLinks">
             <ul class="listInline listInline--bullet">${parts}</ul>

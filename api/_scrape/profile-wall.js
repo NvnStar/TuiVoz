@@ -186,7 +186,9 @@ export async function scrapeCreateProfileComment({ site, request, body }) {
   if (err) return writeFailure(res, err);
   const resHtml = typeof res.json?.html === 'string' ? res.json.html : (res.json?.html?.content || '');
   const target = String(res.json?.redirect || res.json?._redirect || res.json?.location || res.location || '');
-  const commentId = Number(/profile-post-comment-(\d+)/.exec(target)?.[1]) || Number(/profile-post-comment-(\d+)/.exec(resHtml)?.[1]) || 0;
+  // XF redirects to /profile-posts/comments/<id>/; the html block uses #profile-post-comment-<id>.
+  const CMT_ID = /(?:profile-post-comment-|profile-posts\/comments\/)(\d+)/;
+  const commentId = Number(CMT_ID.exec(target)?.[1]) || Number(CMT_ID.exec(resHtml)?.[1]) || 0;
   const loaded = await loadProfileWallPost(site, jarRequest(jar), postId);
   if (loaded.error) return loaded.error;
   let comment = commentId ? loaded.comments.find((c) => c.profile_post_comment_id === commentId) : null;

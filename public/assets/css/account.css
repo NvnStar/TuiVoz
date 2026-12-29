@@ -140,6 +140,8 @@
 .comment-user { font-weight: var(--fw-bold); }
 .comment-body { display: inline; }
 .comment-footer .actionBar { margin-top: 4px; color: var(--dimmed); font-size: calc(12px * var(--ui-scale)); }
+.comment-content textarea.input { width: 100%; min-height: 32px; resize: vertical; }
+.js-pp-comment-form .formButtonGroup { margin-top: 6px; }
 .listInline { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 8px; }
 .listInline--bullet > li + li::before { content: "·"; margin-right: 8px; color: var(--dimmed); }
 .message-attribution--plain .avatar--xxs, .comment-avatar .avatar--xxs { width: 20px; height: 20px; }

@@ -9,6 +9,7 @@ import { scrapeConversationReply, scrapeDeletePost, scrapeEditConversationMessag
 import { scrapeAttachmentDelete, scrapeAttachmentKey, scrapeAttachmentUpload } from './writes-attachments.js';
 import { scrapeBookmarkPost, scrapeCreateConversation, scrapeCreateThread, scrapeDeleteThread, scrapeEditThread, scrapeLeaveConversation, scrapeMarkAlert, scrapeMarkConversationRead, scrapeMarkThreadRead, scrapeMoveThread, scrapeReportPost, scrapeWarnPost, scrapeWatchThread } from './writes-threads.js';
 import { profileCommentView, profilePostView, scrapeCreateProfileComment, scrapeCreateProfilePost, scrapeDeleteProfileComment, scrapeDeleteProfilePost, scrapeReactProfileItem } from './profile-wall.js';
+import { scrapeMemberSearch, scrapeSearchCreate, searchResultsView } from './search.js';
 
 export function scrapeWrite({ request, site, path, body, query, verb = 'POST', rawBody = null, contentType = '' }) {
   let m = null;
@@ -103,6 +104,12 @@ export function scrapeWrite({ request, site, path, body, query, verb = 'POST', r
   if (verb === 'DELETE' && (m = /^\/profile-post-comments\/(\d+)\/$/.exec(path))) {
     return scrapeDeleteProfileComment({ site, request, commentId: Number(m[1]) });
   }
+  if (verb === 'POST' && path === '/search/') {
+    return scrapeSearchCreate({ site, request, body: body || {} });
+  }
+  if (verb === 'POST' && path === '/search/member/') {
+    return scrapeMemberSearch({ site, request, body: body || {} });
+  }
   return null;
 }
 
@@ -193,6 +200,10 @@ export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn'
     if (bad) return bad;
     return { ok: true, status: 200, payload: parseBookmarks(res.text) };
   }
+
+  // /search/{id}/?page=N — results of a search created via POST /search/ or /search/member.
+  const searchPath = /^\/search\/(\d+)\/$/.exec(path);
+  if (searchPath) return searchResultsView({ site, request, searchId: Number(searchPath[1]), page });
 
   // /users/find-name?username= — voz autocomplete /u/find.
   if (path === '/users/find-name/') {
