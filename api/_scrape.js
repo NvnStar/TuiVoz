@@ -459,20 +459,37 @@ function escAttr(value) {
   return String(value || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// Real URL behind voz's /proxy.php?image=<encoded external url>&hash=… wrapper.
+function resolveImageSrc(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (/^https?:\/\//i.test(value)) return value;
+  if (/^(?:https?:\/\/voz\.vn)?\/proxy\.php\?/i.test(value)) {
+    try {
+      const image = new URL(value, 'https://voz.vn').searchParams.get('image') || '';
+      if (/^https?:\/\//i.test(image)) return image;
+    } catch {
+      // malformed proxy url: fall through
+    }
+  }
+  return '';
+}
+
 // Lazy-loaded image wrappers: swap data-src in as the real src, drop placeholders.
+// Keep the original class (smilie / bbCodeBlockUnfurl-image have layout CSS); fall back to bbImage.
 function rewritePostImages(html) {
   return html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '')
     .replace(/<img\b[^>]*>/gi, (tag) => {
-      const dataSrc = attr(tag, 'data-src');
-      const src = attr(tag, 'src');
-      const real = /^https?:\/\//i.test(dataSrc) ? dataSrc : (/^https?:\/\//i.test(src) ? src : '');
+      let real = resolveImageSrc(attr(tag, 'data-src'));
+      if (!real) real = resolveImageSrc(attr(tag, 'src'));
       if (!real) return '';
       const alt = attr(tag, 'alt');
       const w = attr(tag, 'width');
       const h = attr(tag, 'height');
-      return `<img src="${escAttr(real)}"${alt ? ` alt="${escAttr(alt)}"` : ''}${w ? ` width="${w}"` : ''}${h ? ` height="${h}"` : ''} class="bbImage">`;
+      const cls = attr(tag, 'class').replace(/\blazyload\b/g, '').trim() || 'bbImage';
+      return `<img src="${escAttr(real)}"${alt ? ` alt="${escAttr(alt)}"` : ''}${w ? ` width="${w}"` : ''}${h ? ` height="${h}"` : ''} class="${escAttr(cls)}">`;
     });
 }
 
