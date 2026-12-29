@@ -141,53 +141,23 @@ function messageHtml(msg, conversation, page, { id = '', extraClass = '', extraS
     </article>`;
 }
 
-// Soft-deleted post (mods only): voz renders a collapsed stub, but TuiVoz keeps the
-// normal post layout (big avatar, author block, attribution) and puts only the bin
-// icon + "Đã xóa bởi X - <thời gian xóa>" where the body would be.
-function deletedPostHtml(post, thread, page, { id = '', extraClass = '', extraStyle = '' } = {}) {
-  const user = post.User || {};
-  const notice = post.deleted_by ? `Đã xóa bởi ${esc(post.deleted_by)}` : 'Đã xóa';
+// Soft-deleted post (mods only): the content still renders as a normal post; this
+// line ("Đã xóa bởi X - <thời gian xóa>") is added at the bottom of the post.
+function deletedNoticeHtml(post) {
+  const who = post.deleted_by ? `Đã xóa bởi ${esc(post.deleted_by)}` : 'Đã xóa';
   const when = post.delete_date
     ? ` - <time title="${esc(fullDate(post.delete_date))}">${timeAgo(post.delete_date, 'thread')}</time>`
     : '';
-  return `
-    <article class="message message--post message--deleted${extraClass ? ` ${extraClass}` : ''}" id="${esc(id || `post-${post.post_id}`)}" data-post-id="${post.post_id}"${extraStyle ? ` style="${extraStyle}"` : ''}>
-      <div class="message-inner">
-        <div class="message-cell message-cell--user">
-          <section class="message-user">
-            <div class="message-avatar">
-              <a href="${userPath(user)}" class="avatar avatar--l" data-member-id="${Number(user.user_id || post.user_id)}" aria-label="${esc(post.username)}">${avatarMarkup(user, 'l')}</a>
-            </div>
-            <div class="message-userDetails">
-              <h4 class="message-name"><a class="username" data-member-id="${Number(user.user_id || post.user_id)}" href="${userPath(user)}">${esc(post.username)}</a></h4>
-              <div class="message-userMeta">${user.user_title ? `<span class="userTitle">${esc(user.user_title)}</span>` : ''}${userBadges(user)}</div>
-            </div>
-            ${userStatsHtml(user)}
-          </section>
-        </div>
-        <div class="message-cell message-cell--main">
-          <div class="message-main">
-            <header class="message-attribution">
-              <ul class="message-attribution-main">
-                <li><a href="${withPage(threadPath(thread), page)}#post-${post.post_id}"><time data-post-time title="${esc(fullDate(post.post_date))}">${postDate(post.post_date, 'thread')}</time></a></li>
-              </ul>
-            </header>
-            <div class="message-content">
-              <div class="message-userContent">
-                <div class="messageNotice messageNotice--deleted"><span class="messageNotice-text">${notice}${when}</span></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </article>`;
+  return `<div class="messageNotice messageNotice--deleted"><span class="messageNotice-text">${who}${when}</span></div>`;
 }
 
 // `kind`: 'thread'|'conversation'; `opts` = id/class/style overrides for filters.
 export function postHtml(post, thread, page, kind = 'thread', { id = '', extraClass = '', extraStyle = '' } = {}) {
   if (kind === 'conversation') return messageHtml(post, thread, page, { id, extraClass, extraStyle });
-  if (post.is_deleted) return deletedPostHtml(post, thread, page, { id, extraClass, extraStyle });
   const user = post.User || {};
+  const deleted = !!post.is_deleted;
+  const deletedNotice = deleted ? deletedNoticeHtml(post) : '';
+  const hasBody = !!(post.message_parsed || post.message);
   const edited = post.last_edit_date ? `<span class="u-dimmed">· Đã sửa ${timeAgo(post.last_edit_date, 'thread')}</span>` : '';
   const ownerActions = [];
   if (post.can_edit) {
@@ -205,7 +175,7 @@ export function postHtml(post, thread, page, kind = 'thread', { id = '', extraCl
   }
 
   return `
-    <article class="message message--post${extraClass ? ` ${extraClass}` : ''}" id="${esc(id || `post-${post.post_id}`)}" data-post-id="${post.post_id}"${extraStyle ? ` style="${extraStyle}"` : ''}>
+    <article class="message message--post${deleted ? ' message--deleted' : ''}${extraClass ? ` ${extraClass}` : ''}" id="${esc(id || `post-${post.post_id}`)}" data-post-id="${post.post_id}"${extraStyle ? ` style="${extraStyle}"` : ''}>
       <div class="message-inner">
         <div class="message-cell message-cell--user">
           <section class="message-user">
@@ -228,15 +198,16 @@ export function postHtml(post, thread, page, kind = 'thread', { id = '', extraCl
               </ul>
               <ul class="message-attribution-opposite">
                 <li><button class="post-bookmark" type="button" data-bookmark="${post.post_id}" aria-pressed="${!!post.is_bookmarked}" title="${post.is_bookmarked ? 'Bỏ đánh dấu' : 'Đánh dấu bài viết'}" aria-label="${post.is_bookmarked ? 'Bỏ đánh dấu' : 'Đánh dấu bài viết'}">${ICON_BOOKMARK}</button></li>
-                <li><a href="${withPage(threadPath(thread), page)}#post-${post.post_id}" class="message-postNumber" data-post-number="${post.post_id}" data-post-page="${Number(page) || 1}" aria-haspopup="menu" aria-expanded="false" title="Chia sẻ bài viết">#${postNumber(post.position + 1)}</a></li>
+                ${post.position === null || post.position === undefined ? '' : `<li><a href="${withPage(threadPath(thread), page)}#post-${post.post_id}" class="message-postNumber" data-post-number="${post.post_id}" data-post-page="${Number(page) || 1}" aria-haspopup="menu" aria-expanded="false" title="Chia sẻ bài viết">#${postNumber(post.position + 1)}</a></li>`}
               </ul>
             </header>
             <div class="message-content">
               <div class="message-userContent">
-                <article class="message-body bbWrapper">${sanitizeHtml(post.message_parsed || esc(post.message), post.message)}</article>
-                ${attachmentsBlockHtml(post)}
+                ${hasBody ? `<article class="message-body bbWrapper">${sanitizeHtml(post.message_parsed || esc(post.message), post.message)}</article>` : ''}
+                ${hasBody ? attachmentsBlockHtml(post) : ''}
               </div>
               ${signatureBlockHtml(user)}
+              ${deletedNotice}
               <footer class="message-footer">
                 <div class="message-actionBar actionBar">
                   <div class="actionBar-set actionBar-set--left">

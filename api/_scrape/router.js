@@ -1,8 +1,9 @@
 /** Scrape router: xfPath → voz HTML page, including the write dispatcher. */
 
 import { challengeOrFail, fail, fetchPage, isChallenge } from './http.js';
+import { elementSpan } from './base.js';
 import { parseForum, parseNodes, parseThreadList } from './parsers-forum.js';
-import { parseThread } from './parsers-thread.js';
+import { parsePostPart, parseThread } from './parsers-thread.js';
 import { SMILIE_CACHE, cachedSmilies, parseAlerts, parseBookmarks, parseConversation, parseConversations, parseFindUsers, parseMe, parseReactionUsers, parseReactions, parseSmilies } from './parsers-account.js';
 import { parseProfilePosts, parseUserAbout, parseUserProfile } from './parsers-profile.js';
 import { scrapeConversationReply, scrapeDeletePost, scrapeEditConversationMessage, scrapeEditPost, scrapeReact, scrapeReply } from './writes-posts.js';
@@ -10,6 +11,35 @@ import { scrapeAttachmentDelete, scrapeAttachmentKey, scrapeAttachmentUpload } f
 import { scrapeBookmarkPost, scrapeCreateConversation, scrapeCreateThread, scrapeDeleteThread, scrapeEditThread, scrapeLeaveConversation, scrapeMarkAlert, scrapeMarkConversationRead, scrapeMarkThreadRead, scrapeMoveThread, scrapeReportPost, scrapeWarnPost, scrapeWatchThread } from './writes-threads.js';
 import { profileCommentView, profilePostView, scrapeCreateProfileComment, scrapeCreateProfilePost, scrapeDeleteProfileComment, scrapeDeleteProfilePost, scrapeReactProfileItem } from './profile-wall.js';
 import { scrapeMemberSearch, scrapeSearchCreate, searchResultsView } from './search.js';
+
+// Mods see a soft-deleted post as a notice-only div in the thread; voz keeps the real
+// message behind /p/<id>/show (post template). Fetch that so the post renders like any
+// other post, with only the "Đã xóa bởi X" line added at the bottom.
+async function hydrateDeletedPosts(site, request, parsed) {
+  const hidden = (parsed?.posts || []).filter((p) => p.is_deleted && !p.message_parsed);
+  if (!hidden.length) return parsed;
+  await Promise.all(hidden.map(async (post) => {
+    try {
+      const res = await fetchPage(site, request, `/p/${post.post_id}/show`);
+      if (!res.ok || isChallenge(res.status, res.text)) return;
+      const at = res.text.search(new RegExp(`<article\\b[^>]*data-content="post-${post.post_id}"[^>]*>`, 'i'));
+      if (at < 0) return;
+      const span = elementSpan(res.text, at, 'article');
+      const full = span ? parsePostPart(res.text.slice(at, span.end)) : null;
+      if (!full) return;
+      Object.assign(post, full, {
+        thread_id: post.thread_id,
+        is_deleted: true,
+        deleted_by: post.deleted_by,
+        delete_date: post.delete_date,
+        position: post.position, // voz doesn't number deleted posts in the thread
+      });
+    } catch {
+      /* keep the notice-only stub */
+    }
+  }));
+  return parsed;
+}
 
 export function scrapeWrite({ request, site, path, body, query, verb = 'POST', rawBody = null, contentType = '' }) {
   let m = null;
@@ -361,7 +391,7 @@ export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn'
     const res = await fetchPage(site, request, `/t/${m[1]}/${page > 1 ? `page-${page}` : ''}`);
     const bad = challengeOrFail(res, request);
     if (bad) return bad;
-    const parsed = parseThread(res.text, Number(m[1]));
+    const parsed = await hydrateDeletedPosts(site, request, parseThread(res.text, Number(m[1])));
     return { ok: true, status: 200, payload: { posts: parsed.posts, pagination: parsed.pagination } };
   }
 
@@ -374,6 +404,7 @@ export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn'
     const parsed = parseThread(res.text, Number(m[1]));
     const withPosts = query?.with_posts === undefined || query.with_posts === true || String(query.with_posts) === '1' || String(query.with_posts) === 'true';
     if (!withPosts) return { ok: true, status: 200, payload: { thread: parsed.thread } };
+    await hydrateDeletedPosts(site, request, parsed);
     return { ok: true, status: 200, payload: parsed };
   }
 
@@ -386,7 +417,7 @@ export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn'
     if (bad) return bad;
     const threadId = Number(/\/t\/(?:[^/"]*\.)?(\d+)/.exec(res.url || '')?.[1]) || Number(/\/t\/(?:[^/"]*\.)?(\d+)/.exec(res.text)?.[1]) || 0;
     if (!threadId) return fail(404, 'not_found', 'Không tìm thấy bài viết.');
-    const parsed = parseThread(res.text, threadId);
+    const parsed = await hydrateDeletedPosts(site, request, parseThread(res.text, threadId));
     const post = parsed.posts.find((p) => p.post_id === postId) || null;
     if (!post) return fail(404, 'not_found', 'Không tìm thấy bài viết.');
     post.Thread = parsed.thread;

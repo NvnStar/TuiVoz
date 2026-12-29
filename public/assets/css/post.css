@@ -74,13 +74,14 @@
 }
 .message-main { display: flex; flex-direction: column; min-height: 100%; }
 
-/* Soft-deleted post (mod view): normal post layout, body is the "Đã xóa bởi X - time" notice. */
+/* Soft-deleted post (mod view): rendered as a normal post; this line goes at the bottom. */
 .messageNotice--deleted {
   display: flex;
   align-items: center;
   gap: 6px;
+  margin-top: 8px;
   color: var(--dimmed);
-  font-size: calc(15px * var(--post-scale));
+  font-size: calc(13px * var(--ui-scale));
   line-height: 1.5;
 }
 .messageNotice--deleted::before {
