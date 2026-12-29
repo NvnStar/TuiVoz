@@ -348,9 +348,13 @@ function parseThreadItem(part) {
   const title = stripTags(titleAnchor) || attr(/<a\b[^>]*>/.exec(titleHtml)?.[0] || '', 'title');
   const prefix = prefixFromPart(part);
 
-  // Starter: the first username link + the avatar in the icon cell.
+  // Starter avatar: only the first <a class="avatar"> in the icon cell. The cell can
+  // also hold a .structItem-secondaryIcon span with the *viewer's* avatar ("you posted
+  // in this thread"), so a plain img scan inside the cell grabs the wrong person.
   const iconCell = /<div class="structItem-iconContainer">([\s\S]{0,900}?)<\/div>/.exec(part)?.[1] || '';
-  const avatarUrl = /\bsrc="([^"]+)"/.exec(iconCell)?.[1] || '';
+  const starterAnchor = /<a\b[^>]*class="[^"]*\bavatar\b[^"]*"[^>]*>/.exec(iconCell);
+  const starterSpan = starterAnchor ? elementSpan(iconCell, starterAnchor.index, 'a') : null;
+  const avatarUrl = starterSpan ? (/\bsrc="([^"]+)"/.exec(starterSpan.inner)?.[1] || '') : '';
   const firstUser = /<a\b[^>]*class="username[^"]*"[^>]*>([\s\S]*?)<\/a>/.exec(part);
   const userTag = /<a\b[^>]*class="username[^"]*"[^>]*>/.exec(part)?.[0] || '';
   const username = firstUser ? stripTags(firstUser[1]) : '';
@@ -393,7 +397,7 @@ function parseThreadItem(part) {
     discussion_open: !/structItem-status--locked/.test(part),
     sticky: /structItem-status--sticky/.test(part),
     is_unread: /structItem--thread[^"]*\bis-unread\b/.test(part),
-    User: { user_id, username, avatar_urls: avatarUrl ? { s: decodeEntities(avatarUrl) } : {} },
+    User: { user_id, username, avatar_urls: avatarUrls(avatarUrl ? decodeEntities(avatarUrl) : '') },
   };
   if (prefix) {
     thread.prefix = prefix.prefix;
