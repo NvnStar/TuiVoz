@@ -76,6 +76,9 @@ export function restoreQuoteLinks(root, bbcode) {
   for (const quote of root.querySelectorAll('blockquote.xfBb-quote')) {
     const meta = quotes[index++];
     if (!meta?.id || meta.name !== quote.getAttribute('data-name')) continue;
+    // Scrape mode already ships the source link in message_parsed (mirrors Android's
+    // hasQuoteSourceLink); adding another one showed the header twice.
+    if (quote.querySelector('.quote-source')) continue;
     const link = root.ownerDocument.createElement('a');
     link.className = 'quote-source';
     link.href = `/p/${meta.id}/`;
