@@ -106,6 +106,13 @@ export function parseBreadcrumbs(html) {
     const title = stripTags(m[2]);
     if (!title) continue;
     const idMatch = /(?:^|\/)f\/[^/]*?\.(\d+)\/?$/i.exec(href) || /#[-a-z0-9]+\.(\d+)/i.exec(href);
+    // voz's list starts with the site root ("Diễn đàn" → "/", proxied "/forum/", translate
+    // hosts "/?…"); the SPA prepends its own "Diễn đàn" crumb and REST breadcrumbs only
+    // hold the parent forums.
+    if (!idMatch) {
+      const pathOnly = href.replace(/^https?:\/\/[^/]*/i, '').replace(/[?#].*$/, '');
+      if (/^\/?(?:forum)?\/?$/i.test(pathOnly) || /^Diễn đàn$/i.test(title)) continue;
+    }
     const crumb = { title };
     if (idMatch) crumb.node_id = Number(idMatch[1]);
     crumbs.push(crumb);

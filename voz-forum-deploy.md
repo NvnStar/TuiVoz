@@ -130,7 +130,7 @@ TuiVoz/
 | `dm.js` | `/direct-messages/` — `viewDmList`, `viewDm` (reply + rời hội thoại), `viewNewDm`. |
 | `lists.js` | `viewAlerts` (mark read), `viewBookmarks`, `viewWatched`. |
 | `search.js` | `/search`. |
-| `user.js` | `/u/<slug>.<id>/` + `/pp/{id}` — memberHeader, 4 tab (tường/hoạt động/bài đăng/giới thiệu); follow/ignore không có API → link voz.vn. |
+| `user.js` | `/u/<slug>.<id>/` + `/pp/{id}` — memberHeader, 4 tab (tường/hoạt động/bài đăng/giới thiệu); ô đăng bài trên tường là editor đầy đủ (`editorHtml('wall-post-message')`, toolbar + nút Đăng bài) như quick reply của thread; bình luận: nút "Xem các bình luận trước…" (`wireWallComments`) + form bình luận (`js-pp-comment-form`) (§7.60, §7.62); follow/ignore không có API → link voz.vn. |
 | `login.js` | `/login` một-chạm qua proxy + `/oauth-callback` (userscript/nhập tay còn lại trong `<details>`). |
 | `settings.js` | `/cai-dat-tuivoz` — tab: Giao diện, Hệ thống, Phím tắt, **Bộ lọc**, Sticker, Sao lưu (export/import JSON kèm `filters`); tab Hệ thống có mục "Hệ thống call API" (radio card `api-source` + status `#api-source-status` + nút "Thử lại API ngay") (§7.34). |
 
@@ -603,3 +603,14 @@ Triệu chứng: gửi trả lời (thread DM tường) xong thanh đỏ `#app.i
 - Fix web: `views/user.js` `profilePostMessageHtml` hiện link `js-pp-load-comments` ("Xem các bình luận trước…") khi `has_more_comments` và form `js-pp-comment-form` (textarea + Đăng bình luận) khi đã đăng nhập + `can_comment !== false` (cả wall lẫn /pp); `wireWallComments` gọi `/profile-posts/{id}/comments` theo từng trang (tối đa 30), thay cả danh sách bằng toàn bộ bình luận và giữ form; submit gọi `POST /profile-post-comments/` → chèn `commentHtml(comment)` ngay trên form; `ui/threadRow.js` `profilePostCommentRow` fallback link `/profile-posts/comments/<id>/` khi row search không mang parent id (router tự đổi sang /pp); `css/account.css` style textarea; `sw.js` v61.
 - Bug phụ đã sửa: `scrapeCreateProfileComment` không nhận ra redirect `/profile-posts/comments/<id>/` (regex chỉ bắt `profile-post-comment-<id>`) → trước chỉ nhặt được nhờ fallback "bình luận cuối trong 300 s"; giờ parse đúng id.
 - Verify: stub e2e 16 case qua handler (v1 + web, 401/400/404, page 2) pass; live (cookie Chrome, voz thật): POST search → 200 id, GET → 20 kết quả (post+thread, 9 trang/180), member post 20/10 trang, member all (post+profile_post_comment), page 2 OK; SPA DOM-shim (linkedom): wall 19 bài / 19 form / 15 nút tải, bấm nút → 8 bình luận, submit → thêm 1 + input xoá, /pp 8 bình luận + form, tab activity 20 dòng, postings 20 dòng (5 link /profile-posts/comments/…, 0 link /pp/0), /search 10 kết quả.
+
+### §7.61 Breadcrumb bị lặp "Diễn đàn › Diễn đàn › …" ở trang danh sách chủ đề (scrape)
+- Symptom: `/f/phan-mem.13/` hiện "Diễn đàn › Diễn đàn › Phần mềm & Games › Phần mềm".
+- Nguyên nhân: `parseBreadcrumbs` lấy mọi `<a>` trong `ul.p-breadcrumbs`, kể cả mục gốc của voz (`<a href="/">Diễn đàn</a>` → không có `node_id`); SPA (`views/forum.js`) luôn tự chèn `{ label: 'Diễn đàn', href: '/' }` rồi mới tới `forum.breadcrumbs` (REST chỉ trả các forum cha). Deployed `/api/xf/forums/13/` ra `[{"title":"Diễn đàn"},{"title":"Phần mềm & Games","node_id":20}]` → 2 lần "Diễn đàn".
+- Fix (`api/_scrape/parsers-forum.js` `parseBreadcrumbs`): bỏ crumb không có `node_id` mà đường dẫn (bỏ scheme/host/query) là `/`, `/forum`, `/forum/` hoặc title đúng "Diễn đàn" — giữ crumb có `node_id` như bình thường.
+- Verify: 52 fixture HTML có breadcrumbs — `forum_pm13`/`pp`/`voz_forum` → `[{"title":"Phần mềm & Games","node_id":20}]` (SPA render "Diễn đàn › Phần mềm & Games › Phần mềm"), `voz_thread` → Đại sảnh › Góp ý, fixture translate-google (`tr.html`) cũng sạch; handler e2e (nodes/forum/thread/thread meta/v1) pass.
+
+### §7.62 Ô đăng bài trên tường (profile wall composer) dùng editor đầy đủ như quick reply trong thread
+- Symptom/ý kiến: ô đăng bài trên trang cá nhân chỉ là placeholder thu gọn "Viết gì đó…" (phải bấm mới mở editor) — trông như ô nhập thường, không giống editor trong thread (toolbar + định dạng).
+- Fix (`public/assets/views/user.js`): `wallTabHtml` bỏ `editorPlaceholder`/placeholder ẩn, render thẳng `editorHtml('wall-post-message', '', 'Viết gì đó lên tường…')` + `formButtonGroup` (nút "Đăng bài") luôn hiện — giống `reply-form` của `views/thread.js`; `wireWallForm` bỏ đoạn click-để-mở-rộng, chỉ còn xử lý submit. `sw.js` v61 → v62.
+- Verify (DOM-shim): `#wall-post-form` có `.rich-editor[data-wired=true]` với 29 nút toolbar, `textarea#wall-post-message` hiện (visual không hidden), nút "Đăng bài" hiện; submit gửi `POST /api/xf/profile-posts/`, sau đó 19 form bình luận + 15 nút tải bình luận vẫn nguyên.

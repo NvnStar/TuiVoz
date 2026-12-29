@@ -18,6 +18,7 @@ import { wireMemberTooltips } from '../ui/memberTooltip.js';
 import { wireEditor, clearEditorDraft } from '../ui/editor.js';
 import { registerAttachments } from '../lib/attachments.js';
 import { editorHtml } from '../ui/editor.js';
+import { ICON_REPLY } from '../core/icons.js';
 
 // voz tab order; activity reuses member posts (no latest-activity API).
 const PROFILE_TABS = ['wall', 'activity', 'postings', 'about'];
@@ -208,13 +209,10 @@ async function wallTabHtml(user, page) {
               </div></div><span class="message-userArrow"></span></div>
             </div>
             <div class="message-cell message-cell--main"><div class="message-editorWrapper">
-              <div class="editorPlaceholder" id="wall-post-placeholder">
-                <div class="editorPlaceholder-editor is-hidden">
-                  ${editorHtml('wall-post-message', '', 'Viết gì đó…')}
-                </div>
-                <div class="editorPlaceholder-placeholder"><div class="input"><span class="u-muted">Viết gì đó…</span></div></div>
+              ${editorHtml('wall-post-message', '', 'Viết gì đó lên tường…')}
+              <div class="formButtonGroup">
+                <div class="formButtonGroup-primary"><button class="button button--icon button--icon--reply button--primary" type="submit">${ICON_REPLY}<span class="button-text">Đăng bài</span></button></div>
               </div>
-              <div class="formButtonGroup formButtonGroup--simple" hidden><div class="formButtonGroup-primary"><button class="button button--primary" type="submit"><span class="button-text">Đăng</span></button></div></div>
             </div></div>
           </div>
         </div>
@@ -292,15 +290,6 @@ async function renderTab(user, tab, page) {
 function wireWallForm(user) {
   const form = document.getElementById('wall-post-form');
   if (!form) return;
-  const placeholder = document.getElementById('wall-post-placeholder');
-  const expanded = () => {
-    placeholder.classList.add('is-expanded');
-    placeholder.querySelector('.editorPlaceholder-editor').classList.remove('is-hidden');
-    placeholder.querySelector('.editorPlaceholder-placeholder').classList.add('is-hidden');
-    form.querySelector('.formButtonGroup').hidden = false;
-    form.querySelector('.editor-visual')?.focus();
-  };
-  placeholder.querySelector('.editorPlaceholder-placeholder').addEventListener('click', expanded);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const textarea = document.getElementById('wall-post-message');
