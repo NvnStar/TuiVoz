@@ -4,7 +4,7 @@ import { handleV1 } from './_v1.js';
 import { handleMcp, connectPage } from './_mcp.js';
 import { openApiSpec } from './_openapi.js';
 import { resolveTransport, noteRestSuccess, noteRestResponse, noteRestFailure, scrapeCall, sourceHeaders } from './_source.js';
-import { hasForumSession } from './_scrape.js';
+import { hasForumSession, fetchAttachment } from './_scrape.js';
 import {
   isStableKey, resolveStableKey, persistKeySession, readKeyForumCookie,
   keyStoreConfigured, createStableKey, revokeStableKey, hasStableKey,
@@ -931,34 +931,75 @@ async function handleRequest(request) {
     return new Response(upstream.body, { status: 200, headers });
   }
 
+  // Filename from Content-Disposition (`inline; filename="x.webp"`) or the slug URL.
+  function attachmentFilename(disposition, finalUrl, id) {
+    const cd = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(disposition || '');
+    if (cd) {
+      try {
+        const name = decodeURIComponent(cd[1].replace(/^"|"$/g, '')).trim();
+        if (name) return name;
+      } catch {
+        // fall through to the URL slug
+      }
+    }
+    const slug = /\/attachments\/([^/?#]+?)\.?(\d+)?\/?$/i.exec(finalUrl || '')?.[1] || '';
+    if (slug) {
+      // 1797896098888-webp → 1797896098888.webp
+      const m = /^(.*)-(jpe?g|png|gif|webp|avif|bmp|svg|pdf|zip|rar|mp4|mp3)$/i.exec(slug);
+      if (m) return `${m[1]}.${m[2].toLowerCase()}`;
+      return slug;
+    }
+    return `attachment-${id}`;
+  }
+
   // Attachment direct_url 403s without a forum cookie; fetch server-side.
   if (path === '/api/attachment-download' && request.method === 'GET') {
     const id = String(url.searchParams.get('id') || '').replace(/\D/g, '');
     if (!id) return json({ error: 'missing_id' }, { status: 400, headers: corsHeaders(request) });
-    const session = readSession(request);
-    const tokens = activeTokens(session);
-    const metaHeaders = { 'User-Agent': UA, Accept: 'application/json' };
-    if (tokens && tokens.accessToken) metaHeaders.Authorization = `Bearer ${tokens.accessToken}`;
-    else metaHeaders['XF-Api-Key'] = GUEST_KEY;
-    const meta = await fetch(`${API_BASE}/attachments/${id}/`, { headers: metaHeaders }).then((r) => r.ok ? r.json() : null).catch(() => null);
-    const attachment = meta?.attachment;
-    const target = attachment?.direct_url || attachment?.url;
-    if (!target || !/^https:\/\//.test(target)) {
-      return json({ error: 'attachment_not_found' }, { status: 404, headers: corsHeaders(request) });
+    const transport = resolveTransport(request);
+    let attachment = null;
+    if (transport.rest) {
+      const session = readSession(request);
+      const tokens = activeTokens(session);
+      const metaHeaders = { 'User-Agent': UA, Accept: 'application/json' };
+      if (tokens && tokens.accessToken) metaHeaders.Authorization = `Bearer ${tokens.accessToken}`;
+      else metaHeaders['XF-Api-Key'] = GUEST_KEY;
+      const meta = await fetch(`${API_BASE}/attachments/${id}/`, { headers: metaHeaders }).then((r) => r.ok ? r.json() : null).catch(() => null);
+      attachment = meta?.attachment || null;
     }
-    let upstream;
-    for (let tries = 0; tries < 3; tries++) {
-      upstream = await fetch(target, {
-        headers: { 'User-Agent': UA, Accept: '*/*', Referer: `${SITE}/` },
-        redirect: 'follow',
-      }).catch(() => null);
-      if (upstream?.ok) break;
-      if (upstream && upstream.status !== 403 && upstream.status !== 429) break;
+    const target = attachment?.direct_url || attachment?.url;
+    let upstream = null;
+    let filename = attachment?.filename || '';
+    if (target && /^https:\/\//.test(target)) {
+      for (let tries = 0; tries < 3; tries++) {
+        upstream = await fetch(target, {
+          headers: { 'User-Agent': UA, Accept: '*/*', Referer: `${SITE}/` },
+          redirect: 'follow',
+        }).catch(() => null);
+        if (upstream?.ok) break;
+        if (upstream && upstream.status !== 403 && upstream.status !== 429) break;
+      }
+    } else if (transport.mode !== 'api') {
+      // Scrape: voz serves /attachments/<id>/ to the logged-in forum session (301 → slug URL, then the file).
+      const scraped = await fetchAttachment(SITE, request, id);
+      const res = scraped.res;
+      const type = res?.headers.get('content-type') || '';
+      if (res?.ok && !/text\/html/i.test(type)) {
+        upstream = res;
+        filename = attachmentFilename(res.headers.get('content-disposition'), scraped.url, id);
+      } else if (!scraped.hasCookie) {
+        return json({ error: 'scrape_login_required', message: 'Cần đăng nhập voz qua /forum/login/ để tải tệp đính kèm.' }, { status: 401, headers: corsHeaders(request) });
+      } else if (!res?.ok) {
+        return json({ error: 'attachment_download_failed' }, { status: res?.status || 502, headers: corsHeaders(request) });
+      }
     }
     if (!upstream?.ok) {
+      if (!attachment && transport.mode === 'api') {
+        return json({ error: 'attachment_not_found' }, { status: 404, headers: corsHeaders(request) });
+      }
       return json({ error: 'attachment_download_failed' }, { status: upstream?.status || 502, headers: corsHeaders(request) });
     }
-    const filename = attachment.filename || `attachment-${id}`;
+    filename = filename || `attachment-${id}`;
     const headers = new Headers(corsHeaders(request));
     headers.set('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
     if (upstream.headers.get('content-length')) headers.set('Content-Length', upstream.headers.get('content-length'));

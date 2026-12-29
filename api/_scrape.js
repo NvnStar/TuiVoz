@@ -160,6 +160,38 @@ async function fetchPage(site, request, path, { headers: extra } = {}) {
   }
 }
 
+// Inline post images link to /attachments/<id>/; voz 301s to the slug URL and
+// serves the bytes only with the member's session cookies (guest → Cloudflare/login).
+export async function fetchAttachment(site, request, id) {
+  const target = `${site}/attachments/${encodeURIComponent(id)}/`;
+  const headers = {
+    'User-Agent': BROWSER_UA,
+    Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+    Referer: `${site}/`,
+  };
+  const cookie = forumCookieHeader(request);
+  const attempt = async (withCookie) => {
+    const h = withCookie && cookie ? { ...headers, Cookie: cookie } : headers;
+    try {
+      const res = await fetch(target, { headers: h, redirect: 'follow' });
+      const type = res.headers.get('content-type') || '';
+      const good = res.ok && !/text\/html/i.test(type);
+      return { res, status: res.status, url: res.url || target, hasCookie: Boolean(cookie), good };
+    } catch (err) {
+      return { res: null, status: 502, url: target, hasCookie: Boolean(cookie), good: false, error: String(err?.message || err) };
+    }
+  };
+  let out = await attempt(true);
+  // A stale/invalid session bounces to /login/two-step (414/HTML); guests can still read attachments.
+  if (!out.good && cookie) {
+    try { await out.res?.body?.cancel?.(); } catch {}
+    const guest = await attempt(false);
+    if (guest.good) out = { ...guest, hasCookie: false };
+  }
+  return out;
+}
+
 // ── Parsers: home / nodes ────────────────────────────────────────────────────
 
 function parseNodeExtra(extra) {
