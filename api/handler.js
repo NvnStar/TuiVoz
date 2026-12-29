@@ -1,14 +1,17 @@
 /** voz.vn edge API proxy + OAuth2. */
 
-import { handleV1 } from './_v1.js';
-import { handleMcp, connectPage } from './_mcp.js';
-import { openApiSpec } from './_openapi.js';
 import { resolveTransport, noteRestSuccess, noteRestResponse, noteRestFailure, scrapeCall, sourceHeaders } from './_source.js';
 import { hasForumSession, fetchAttachment } from './_scrape.js';
 import {
   isStableKey, resolveStableKey, persistKeySession, readKeyForumCookie,
   keyStoreConfigured, createStableKey, revokeStableKey, hasStableKey,
 } from './_keys.js';
+
+// Heavy handlers (_v1 58 KB, _mcp 29 KB, _openapi 14 KB) load on demand so plain proxy /
+// scrape requests don't parse them; each route that needs one awaits its import.
+const loadV1 = () => import('./_v1.js');
+const loadMcp = () => import('./_mcp.js');
+const loadOpenApi = () => import('./_openapi.js');
 
 export const config = {
   runtime: 'edge',
@@ -815,10 +818,12 @@ async function handleRequest(request) {
 
   // MCP has its own CORS/OPTIONS handling; route before the global one.
   if (path === '/api/mcp') {
+    const [{ handleMcp }, { handleV1 }] = await Promise.all([loadMcp(), loadV1()]);
     return handleMcp(request, url, { handleV1, v1Ctx: v1Context() });
   }
 
   if (path === '/api/openapi.json' && request.method === 'GET') {
+    const { openApiSpec } = await loadOpenApi();
     const headers = new Headers(corsHeaders(request));
     headers.set('Cache-Control', 'public, max-age=3600');
     return json(openApiSpec(url.origin), { headers });
@@ -826,6 +831,7 @@ async function handleRequest(request) {
 
   // Token page for Muse; vercel.json rewrites /connect-muse here.
   if ((path === '/api/connect-muse' || path === '/connect-muse') && request.method === 'GET') {
+    const { connectPage } = await loadMcp();
     return connectPage(url.origin);
   }
 
@@ -1248,6 +1254,7 @@ async function handleRequest(request) {
   }
 
   if (path === '/api/v1' || path.startsWith('/api/v1/')) {
+    const { handleV1 } = await loadV1();
     return handleV1(request, url, v1Context());
   }
 
