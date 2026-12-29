@@ -118,7 +118,8 @@ function withTotal(pagination, total) {
 
 // ── Cookies / fetching ───────────────────────────────────────────────────────
 
-// Forward only XenForo cookies (xf_session, xf_user, xf_csrf...) to voz.vn.
+// Forward the voz session cookies (xf_* plus the voz_m remember cookie — Cloudflare
+// wants voz_m on /t/* from Vercel egress; the forum proxy forwards it too).
 export function forumCookieHeader(request) {
   if (!request) return '';
   const custom = (request.headers.get('x-forum-cookie') || '').trim();
@@ -126,7 +127,7 @@ export function forumCookieHeader(request) {
   return raw
     .split(';')
     .map((part) => part.trim())
-    .filter((part) => /^xf_[a-z0-9_]+=/i.test(part))
+    .filter((part) => /^xf_[a-z0-9_]+=/i.test(part) || /^voz_m=/i.test(part))
     .join('; ');
 }
 
@@ -548,7 +549,113 @@ function parseAuthorSignature(part) {
   const inner = span.inner.trim();
   if (!inner) return '';
   const body = /<div class="bbWrapper">([\s\S]*)<\/div>\s*$/.exec(inner);
-  return rewritePostImages(body ? body[1].trim() : inner);
+  return normalizeQuotes(rewritePostImages(body ? body[1].trim() : inner));
+}
+
+function rgbToHex(value) {
+  const m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(String(value || ''));
+  if (!m) return '';
+  const hex = (n) => Number(n).toString(16).padStart(2, '0');
+  return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
+}
+
+// BBCode derived from the rendered signature HTML so clients that read the REST
+// `user.signature` field (Android, MCP) render signatures too.
+function signatureBbcode(html) {
+  const knownColors = ['red', 'green', 'blue', 'orange', 'yellow', 'purple', 'pink', 'brown', 'gray', 'grey', 'black', 'white', 'teal', 'navy', 'cyan'];
+  const out = [];
+  const stack = [];
+  const markersForStyle = (style) => {
+    const opens = [];
+    const closes = [];
+    const color = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(style || '');
+    if (color) {
+      const raw = color[1].trim().toLowerCase();
+      const value = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/.test(raw) ? raw
+        : knownColors.includes(raw) ? raw : rgbToHex(raw);
+      if (value) { opens.push(`[COLOR=${value}]`); closes.push('[/COLOR]'); }
+    }
+    const size = /(?:^|;)\s*font-size\s*:\s*([\d.]+)px/i.exec(style || '');
+    if (size) {
+      const px = Math.round(Number(size[1]));
+      if (px >= 8 && px <= 40) { opens.push(`[SIZE=${px}px]`); closes.push('[/SIZE]'); }
+    }
+    const font = /(?:^|;)\s*font-family\s*:\s*([^;]+)/i.exec(style || '');
+    if (font) {
+      const f = font[1].toLowerCase();
+      const fam = f.includes('be vietnam pro') ? 'Be Vietnam Pro' : f.includes('be vietnam') ? 'Be Vietnam'
+        : f.includes('sf pro') ? 'SF Pro Display' : f.includes('segoe') ? 'Segoe UI' : f.includes('roboto') ? 'Roboto' : '';
+      if (fam) { opens.push(`[FONT=${fam}]`); closes.push('[/FONT]'); }
+    }
+    return { opens, closes };
+  };
+  const token = /<(\/?)([a-z0-9]+)([^>]*)>|([^<]+)/gi;
+  let m;
+  const push = (opens, closes) => {
+    stack.push({ opens, closes });
+    for (const o of opens) out.push(o);
+  };
+  while ((m = token.exec(html))) {
+    if (m[4] !== undefined) {
+      // A literal '[' in text would open an unclosed BBCode tag in TuiVoz's parser
+      // (it duplicates the rest); a zero-width space after it keeps it text.
+      out.push(decodeEntities(m[4]).replace(/\s+/g, ' ').replace(/\[/g, '[\u200b'));
+      continue;
+    }
+    const closing = m[1] === '/';
+    const tag = m[2].toLowerCase();
+    const attrs = m[3] || '';
+    if (tag === 'br') {
+      if (!closing) out.push('\n');
+      continue;
+    }
+    if (tag === 'img') {
+      if (closing) continue;
+      const cls = attr(attrs, 'class');
+      const alt = attr(attrs, 'alt');
+      if (/smilie/.test(cls)) out.push(alt || '');
+      else {
+        const src = attr(attrs, 'src');
+        if (/^https?:\/\//i.test(src)) out.push(`[IMG]${src}[/IMG]`);
+      }
+      continue;
+    }
+    if (closing) {
+      const entry = stack.pop();
+      if (entry) for (const close of [...entry.closes].reverse()) out.push(close);
+      if (tag === 'p') out.push('\n');
+      continue;
+    }
+    if (tag === 'b' || tag === 'strong') push(['[B]'], ['[/B]']);
+    else if (tag === 'i' || tag === 'em') push(['[I]'], ['[/I]']);
+    else if (tag === 'u') push(['[U]'], ['[/U]']);
+    else if (tag === 's' || tag === 'strike' || tag === 'del') push(['[S]'], ['[/S]']);
+    else if (tag === 'div' || tag === 'p') {
+      const align = /text-align\s*:\s*(center|left|right)/i.exec(attr(attrs, 'style'));
+      if (align) {
+        const name = align[1].toUpperCase();
+        push([`[${name}]`], [`[/${name}]`]);
+      } else {
+        push([], []);
+      }
+    } else if (tag === 'span') {
+      const pair = markersForStyle(attr(attrs, 'style'));
+      push(pair.opens, pair.closes);
+    } else if (tag === 'a') {
+      const href = attr(attrs, 'href');
+      const safe = /^https?:\/\//i.test(href);
+      push(safe ? [`[URL='${href}']`] : [], safe ? ['[/URL]'] : []);
+    } else if (tag === 'blockquote') {
+      push(['[QUOTE]'], ['[/QUOTE]']);
+    } else if (tag === 'ul' || tag === 'ol') {
+      push(['[LIST]'], ['[/LIST]']);
+    } else if (tag === 'li') {
+      push(['[*]'], []);
+    } else {
+      push([], []);
+    }
+  }
+  return out.join('').replace(/ *\n */g, '\n').replace(/[ \t]+/g, ' ').trim();
 }
 
 // voz forum HTML renders [QUOTE] as <blockquote class="bbCodeBlock bbCodeBlock--quote"> with a
@@ -709,6 +816,7 @@ function parsePostPart(part) {
   const lastEdit = /message-lastEdit[\s\S]{0,400}?<time\b[^>]*>/i.exec(part)?.[0] || '';
   const last_edit_date = lastEdit ? timeFromTag(/<time\b[^>]*>/i.exec(lastEdit)?.[0] || '') : 0;
   const signatureHtml = parseAuthorSignature(part);
+  const signatureBbc = signatureHtml ? signatureBbcode(signatureHtml) : '';
 
   return {
     post_id,
@@ -734,7 +842,7 @@ function parsePostPart(part) {
       avatar_urls: avatarUrls(avatarUrl),
       ...(titleBlock ? { user_title: stripTags(titleBlock) } : {}),
       ...(banners.length ? { banners } : {}),
-      ...(signatureHtml ? { signature_html: signatureHtml } : {}),
+      ...(signatureHtml ? { signature_html: signatureHtml, ...(signatureBbc ? { signature: signatureBbc } : {}) } : {}),
     },
   };
 }
@@ -867,6 +975,7 @@ function parseConversationMessagePart(part) {
   }
   const lastEdit = /message-lastEdit[\s\S]{0,400}?<time\b[^>]*>/i.exec(part)?.[0] || '';
   const signatureHtml = parseAuthorSignature(part);
+  const signatureBbc = signatureHtml ? signatureBbcode(signatureHtml) : '';
   return {
     message_id,
     conversation_id: 0,
@@ -883,7 +992,7 @@ function parseConversationMessagePart(part) {
       username,
       avatar_urls: avatarUrls(avatarUrl),
       ...(titleBlock ? { user_title: stripTags(titleBlock) } : {}),
-      ...(signatureHtml ? { signature_html: signatureHtml } : {}),
+      ...(signatureHtml ? { signature_html: signatureHtml, ...(signatureBbc ? { signature: signatureBbc } : {}) } : {}),
     },
   };
 }
