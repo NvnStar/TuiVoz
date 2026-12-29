@@ -1366,6 +1366,21 @@ function quickReplyAction(html) {
   return action;
 }
 
+// A reply answers with redirect /p/<id>/ (or #post-<id>, /posts/<id>); the quick reply
+// html block (object with .content) carries data-content="post-<id>".
+function postIdFromTarget(target) {
+  const s = String(target || '');
+  const m = /\/(?:posts?|p)\/(\d+)(?:[/?#]|$)/.exec(s) || /#?post-(\d+)/.exec(s);
+  return m ? Number(m[1]) : 0;
+}
+
+function postIdFromHtml(payload) {
+  const html = typeof payload?.html === 'string' ? payload.html : (payload?.html?.content || '');
+  if (!html) return 0;
+  const ids = [...String(html).matchAll(/data-content="post-(\d+)"/g)].map((mm) => Number(mm[1]));
+  return ids.length ? Math.max(...ids) : 0;
+}
+
 // POST /posts/ — reply to a thread through its quick reply form.
 async function scrapeReply({ site, request, threadId, body }) {
   if (!hasForumSession(request)) {
@@ -1395,28 +1410,37 @@ async function scrapeReply({ site, request, threadId, body }) {
   const res = await writePost(site, action, payload, jar, page.url);
   const err = writeError(res);
   if (err) return writeFailure(res, err);
-  const target = String(res.json?.redirect || res.json?._redirect || res.location || '');
-  let postId = Number((/#?post-(\d+)/.exec(target) || [])[1] || 0);
-  if (!postId && res.json?.html) {
-    const ids = [...String(res.json.html).matchAll(/data-content="post-(\d+)"/g)].map((mm) => Number(mm[1]));
-    if (ids.length) postId = Math.max(...ids);
-  }
+  const target = String(res.json?.redirect || res.json?._redirect || res.json?.location || res.location || '');
+  let postId = postIdFromTarget(target) || postIdFromHtml(res.json);
   if (!postId) {
-    // XF may answer {status:'ok'} without html/redirect: take the thread's newest post if fresh.
+    // Answer carried no id: take the thread's newest post if fresh. XF updates the
+    // reply counter in a background job, so the new post may be on last_page + 1.
     const fresh = await writeDoc(site, `/t/${threadId}/`, jar);
     const lastPage = Number(parseThread(fresh.text, threadId).pagination?.last_page) || 1;
-    const tailDoc = lastPage > 1 ? await writeDoc(site, `/t/${threadId}/page-${lastPage}`, jar) : fresh;
-    const tail = parseThread(tailDoc.text, threadId).posts;
-    const newest = tail[tail.length - 1] || null;
-    if (newest && newest.post_date && Math.floor(Date.now() / 1000) - Number(newest.post_date) < 600) postId = newest.post_id;
+    for (const candidate of [lastPage, lastPage + 1]) {
+      const doc = candidate > 1 ? await writeDoc(site, `/t/${threadId}/page-${candidate}`, jar) : fresh;
+      const tail = parseThread(doc.text, threadId).posts;
+      const newest = tail[tail.length - 1] || null;
+      if (newest && newest.post_date && Math.floor(Date.now() / 1000) - Number(newest.post_date) < 600) {
+        postId = newest.post_id;
+        break;
+      }
+    }
   }
   if (!postId) return fail(502, 'scrape_write_failed', 'voz.vn đã nhận trả lời nhưng không đọc được bài mới.');
-  const back = await writeDoc(site, `/posts/${postId}/`, jar);
+  const back = await writeDoc(site, `/p/${postId}/`, jar);
   const threadFromUrl = Number(/\/t\/(?:[^/"]*\.)?(\d+)/.exec(back.url || '')?.[1]) || threadId;
   const parsed = parseThread(back.text, threadFromUrl);
   const post = parsed.posts.find((p) => p.post_id === postId) || null;
   if (!post) return fail(502, 'scrape_write_failed', 'Đã gửi trả lời nhưng không đọc lại được bài mới.');
-  return { ok: true, status: 200, payload: { post, pagination: parsed.pagination } };
+  // The permalink resolves to /page-N: trust it for navigation when counters lag.
+  const pageFromUrl = Number(/\/page-(\d+)/.exec(back.url || '')?.[1]) || 0;
+  const pagination = { ...parsed.pagination };
+  if (pageFromUrl) {
+    pagination.current_page = pageFromUrl;
+    pagination.last_page = Math.max(Number(pagination.last_page) || 1, pageFromUrl);
+  }
+  return { ok: true, status: 200, payload: { post, pagination } };
 }
 
 // POST /posts/{id}/react — voz's reaction endpoint (POST /p/{id}/react?reaction_id=N).
