@@ -95,7 +95,7 @@ TuiVoz/
 | `supportBeacon.js` | Beacon `/forum/xfmg.php` qua proxy (opt-in `vozSupport`, throttle 60s, 1 ping/route). |
 | `unread.js` | Dò bài chưa đọc đầu tiên từ `visitor_read_date`. |
 | `bannedUsers.js` | Đánh dấu user bị ban (KIA): phát hiện qua errcode `this_users_profile_is_not_available`, thêm class `username--banned`; `wireBannedUsernames`/`clearBannedMarks` (import động từ `app.js`). |
-| `catalogs.js` | Cache `localStorage` TTL 24h cho catalog ít đổi (nodes, reactions, smilies) + cache memory. |
+| `catalogs.js` | Cache `localStorage` TTL 24h cho catalog ít đổi (nodes, reactions, smilies) + cache memory; `PREFIX` v2 (bump khi payload đổi để bỏ cache cũ). |
 | `dataSaving.js` | Chế độ tiết kiệm dữ liệu: 3 trạng thái + auto theo Network Information API; consumer dùng thumbnail thay ảnh gốc (media, lightbox). |
 
 ### `filters/` — engine Bộ lọc (chi tiết §7.4)
@@ -111,7 +111,7 @@ TuiVoz/
 
 | File | Chức năng |
 |---|---|
-| `editor.js` / `editorTools.js` / `stickerPicker.js` / `mentionMenu.js` | Visual editor BBCode (draft, drag-paste → pik.vn); toolbar; picker sticker `[IMG size="80x80"]`; gợi ý `@user` (`/users/find-name`). |
+| `editor.js` / `editorTools.js` / `stickerPicker.js` / `mentionMenu.js` | Visual editor BBCode (draft, drag-paste → pik.vn); toolbar; picker emoji dùng size thật của catalog (popo 24px, popopo 48px → CSS cap 32px) (§7.46); picker sticker `[IMG size="80x80"]`; gợi ý `@user` (`/users/find-name`). |
 | `post.js` | Template `.message`; `postHtml`/`messageHtml` nhận `{id, extraClass, extraStyle}`; `attachmentsBlockHtml` (thumb → lightbox, file → `/api/attachment-download?id=`); `userStatsHtml()` bỏ dòng Bài viết/Điểm/Tham gia khi payload không có stats (scrape) (§7.39); `signatureBlockHtml()` ưu tiên `user.signature_html` (scrape) rồi mới BBCode `user.signature` (§7.40). |
 | `lightbox.js` | Overlay xem ảnh: capture-click trên `.message-userContent`, gallery DOM order, nút zoom `−`/`+` (×1.5, max ×6), wheel/double-click/drag-pan; **chỉ đóng bằng ✕/Esc**. |
 | `threadRow.js` | Row chủ đề/kết quả; `threadRow`/`postRow`/`member*Row` nhận `perPage` + `extraClass`/`extraStyle` + link qua `postPath`. |
@@ -495,3 +495,9 @@ Triệu chứng: gửi trả lời (thread DM tường) xong thanh đỏ `#app.i
 - Cause: `parseSmilies` cứng `width/height = 24` (trang `/help/smilies/` không có attr width/height) dù PNG `popopo/*` là 48×48; `rewritePostImages` bỏ luôn `srcset` (1x + 2x) của smilie.
 - Fix (`api/_scrape.js`): size = 48 nếu đường dẫn `/smilies/popopo/` (còn lại 24); `rewritePostImages` giữ `srcset` (resolve URL, chỉ giữ http(s), 1x + 2x).
 - Verify: catalog `{24x24:25, 48x48:54}`; `loadSmilies` → `adore 48x48`, `Smile 24x24`; `renderSmilies` ra `width="48" height="48" srcset="…1x, …2x"`; post smilies 3/3 + 3/3 + 10/10 có srcset 1x/2x; ảnh thường không đổi.
+
+### §7.46 Editor vẫn hiện emoji nhỏ dù catalog đã trả 48px
+- Symptom: sau §7.45, emoji bộ to (popopo) trong editor/picker vẫn 24px.
+- Cause: 2 phía client — (1) `catalogs.js` cache `localStorage` kiểu cũ `voz-catalog:v1:smilies` (width/height = 24, TTL 24h) nên `renderSmilies` vẫn vẽ 24px; (2) picker `editorTools.js` không đọc `smilie.width/height`, lại ép `img.sizes='24px'` → mọi emoji 24px.
+- Fix: `catalogs.js` `PREFIX` → `voz-catalog:v2:` (bỏ cache cũ, refetch 1 lần); `editorTools.js` set `img.width/height` + inline style theo `smilie.width/height` (CSS `max-width/height:32px` vẫn cap như voz) và `sizes = w px`; bump `sw.js` v58.
+- Verify: localStorage còn key v1 cũ (24px) → `loadSmilies` vẫn fetch và lưu `v2` (1 fetch), `big adore 48x48 / small Smile 24x24`; picker render 79 button: 54 popopo `width=48 style=width:48px sizes=48px`, 25 popo `24px`, 79/79 có srcset; content `renderSmilies` ra `width="48"/"24"`.

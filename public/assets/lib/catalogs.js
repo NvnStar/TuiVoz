@@ -1,6 +1,7 @@
 /** Cached catalogs. */
 
-const PREFIX = 'voz-catalog:v1:';
+// v2: bump invalidates stale catalogs (smilies width/height was 24 for the big popopo set).
+const PREFIX = 'voz-catalog:v2:';
 const TTL = 24 * 60 * 60 * 1000;
 
 const memory = new Map();

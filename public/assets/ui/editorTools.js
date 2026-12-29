@@ -153,14 +153,20 @@ export function showToolPanel(panel, kind, insert, selectionText) {
       const label = smilie.title;
       const button = document.createElement('button'); button.type = 'button'; button.title = label; button.setAttribute('aria-label', label);
       if (smilie.image_url && safeEditorUrl(smilie.image_url)) {
+        const w = Number(smilie.width) || 24;
+        const h = Number(smilie.height) || 24;
         const img = document.createElement('img');
         img.src = imgSrc(smilie.image_url);
         img.alt = code;
         img.loading = 'lazy';
-        // `sizes` pins layout to the 1x size so 2x stays sharp, not bigger.
+        // Real smilie size; the stylesheet caps big popopo cells to 32px like voz's picker.
+        img.width = w;
+        img.height = h;
+        img.style.width = `${w}px`;
+        img.style.height = `${h}px`;
         if (smilie.image_url_2x && safeEditorUrl(smilie.image_url_2x)) {
           img.srcset = `${imgSrc(smilie.image_url)} 1x, ${imgSrc(smilie.image_url_2x)} 2x`;
-          img.sizes = '24px';
+          img.sizes = `${w}px`;
         }
         button.append(img);
       } else button.textContent = code;
