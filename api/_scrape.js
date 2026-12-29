@@ -371,7 +371,12 @@ function parseThreadItem(part) {
     else if (/lượt xem|views?/i.test(label)) view_count = parseCount(m[2]);
   }
 
-  const latest = /<div class="structItem-cell--latest">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/.exec(part)?.[1] || part.slice(-3000);
+  // The latest-post cell's class is "structItem-cell structItem-cell--latest" — the old
+  // regex expected the bare class, never matched, and the part.slice fallback took the
+  // thread's own startDate + starter username (right column showed the starter).
+  const latestStart = part.search(/<div\b[^>]*class="[^"]*\bstructItem-cell--latest\b[^"]*"[^>]*>/);
+  const latestSpan = latestStart >= 0 ? elementSpan(part, latestStart, 'div') : null;
+  const latest = latestSpan ? latestSpan.inner : '';
   const latestTimeTag = /<time\b[^>]*>/i.exec(latest)?.[0] || '';
   const last_post_date = timeFromTag(latestTimeTag);
   const latestUser = /<a\b[^>]*class="username[^"]*"[^>]*>([\s\S]*?)<\/a>/.exec(latest);
