@@ -492,9 +492,11 @@ function rewritePostImages(html) {
       if (!real) real = resolveImageSrc(attr(tag, 'src'));
       if (!real) return '';
       const alt = attr(tag, 'alt');
-      const w = attr(tag, 'width');
-      const h = attr(tag, 'height');
       const cls = attr(tag, 'class').replace(/\blazyload\b/g, '').trim() || 'bbImage';
+      // Emoji smilies ship width="72" height="72" (voz sizes them with CSS); drop the attrs.
+      const isSmilie = /(?:^|\s)smilie(?:\s|$)/.test(cls);
+      const w = isSmilie ? '' : attr(tag, 'width');
+      const h = isSmilie ? '' : attr(tag, 'height');
       return `<img src="${escAttr(real)}"${alt ? ` alt="${escAttr(alt)}"` : ''}${w ? ` width="${w}"` : ''}${h ? ` height="${h}"` : ''} class="${escAttr(cls)}">`;
     });
 }

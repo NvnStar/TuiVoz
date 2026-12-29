@@ -16,6 +16,8 @@
 .block--messages > .block-header { background: transparent; padding: 7px 0; }
 
 .bbWrapper img.smilie { display: inline-block; vertical-align: text-bottom; max-width: none; margin: 0; }
+/* voz sizes emoji smilies by CSS; the HTML width/height attrs are 72 and must not win. */
+.bbWrapper img.smilie.smilie--emoji { width: 1.467em; height: auto; }
 
 .member-card { position: fixed; z-index: 1100; width: 360px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; background: var(--content-bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; box-shadow: var(--shadow-card); font-size: calc(14px * var(--ui-scale)); }
 .member-card-header { display: flex; gap: 12px; padding: 12px; background: var(--quote-bg); }
