@@ -141,9 +141,47 @@ function messageHtml(msg, conversation, page, { id = '', extraClass = '', extraS
     </article>`;
 }
 
+// Soft-deleted post, only visible to mods: voz shows a stub with the author, the
+// attribution and a "Đã xóa bởi X" notice instead of the body.
+function deletedPostHtml(post, thread, page, { id = '', extraClass = '', extraStyle = '' } = {}) {
+  const user = post.User || {};
+  const notice = post.deleted_by ? `Đã xóa bởi ${esc(post.deleted_by)}` : 'Đã xóa';
+  return `
+    <article class="message message--post message--deleted${extraClass ? ` ${extraClass}` : ''}" id="${esc(id || `post-${post.post_id}`)}" data-post-id="${post.post_id}"${extraStyle ? ` style="${extraStyle}"` : ''}>
+      <div class="message-inner">
+        <div class="message-cell message-cell--user">
+          <section class="message-user">
+            <div class="message-avatar">
+              <a href="${userPath(user)}" class="avatar avatar--s" data-member-id="${Number(user.user_id || post.user_id)}" aria-label="${esc(post.username)}">${avatarMarkup(user, 's')}</a>
+            </div>
+            <div class="message-userDetails">
+              <h4 class="message-name"><a class="username" data-member-id="${Number(user.user_id || post.user_id)}" href="${userPath(user)}">${esc(post.username)}</a></h4>
+            </div>
+          </section>
+        </div>
+        <div class="message-cell message-cell--main">
+          <div class="message-main">
+            <header class="message-attribution">
+              <ul class="message-attribution-main">
+                <li><a href="${withPage(threadPath(thread), page)}#post-${post.post_id}"><time data-post-time title="${esc(fullDate(post.post_date))}">${postDate(post.post_date, 'thread')}</time></a></li>
+              </ul>
+            </header>
+            <div class="messageNotice messageNotice--deleted">
+              <ul class="listInline listInline--bullet">
+                <li>${notice}</li>
+                ${post.delete_date ? `<li><time>${timeAgo(post.delete_date, 'thread')}</time></li>` : ''}
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </article>`;
+}
+
 // `kind`: 'thread'|'conversation'; `opts` = id/class/style overrides for filters.
 export function postHtml(post, thread, page, kind = 'thread', { id = '', extraClass = '', extraStyle = '' } = {}) {
   if (kind === 'conversation') return messageHtml(post, thread, page, { id, extraClass, extraStyle });
+  if (post.is_deleted) return deletedPostHtml(post, thread, page, { id, extraClass, extraStyle });
   const user = post.User || {};
   const edited = post.last_edit_date ? `<span class="u-dimmed">· Đã sửa ${timeAgo(post.last_edit_date, 'thread')}</span>` : '';
   const ownerActions = [];

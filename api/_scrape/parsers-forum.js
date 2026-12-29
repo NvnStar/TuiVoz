@@ -212,8 +212,18 @@ export function parseThreadItem(part) {
     discussion_open: !/structItem-status--locked/.test(part),
     sticky: /structItem-status--sticky/.test(part),
     is_unread: /structItem--thread[^"]*\bis-unread\b/.test(part),
+    // Mods see soft-deleted threads: row gets `is-deleted` + a deleted status icon and
+    // "Đã xóa bởi <name>" + delete time in the minor row (voz still marks them locked too).
+    is_deleted: /structItem--thread[^"]*\bis-deleted\b/.test(part) || /structItem-status--deleted/.test(part),
     User: { user_id, username, avatar_urls: avatarUrls(avatarUrl ? decodeEntities(avatarUrl) : '') },
   };
+  if (thread.is_deleted) {
+    const del = /<li>\s*Đã x[óo]a b[ởo]i\s+([^<]{1,80})<\/li>\s*<li>\s*<time\b[^>]*>/i.exec(part);
+    if (del) {
+      thread.deleted_by = stripTags(del[1]);
+      thread.delete_date = timeFromTag(/<time\b[^>]*>/i.exec(del[0])?.[0] || '');
+    }
+  }
   if (prefix) {
     thread.prefix = prefix.prefix;
     thread.prefix_title = prefix.prefix;

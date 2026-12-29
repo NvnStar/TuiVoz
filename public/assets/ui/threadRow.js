@@ -17,6 +17,9 @@ export function threadRow(thread, { sticky = false, showForum = false, extraClas
   // /unread resolves to the first unread post.
   const titleHref = unread ? threadUnreadPath(thread) : threadPath(thread);
   const statuses = [
+    thread.is_deleted
+      ? '<li><i class="structItem-status structItem-status--deleted" title="Đã xóa"></i><span class="u-srOnly">Đã xóa</span></li>'
+      : '',
     thread.discussion_open === false
       ? '<li><i class="structItem-status structItem-status--locked" title="Đã khóa"></i><span class="u-srOnly">Đã khóa</span></li>'
       : '',
@@ -33,7 +36,7 @@ export function threadRow(thread, { sticky = false, showForum = false, extraClas
         ).join('')}</span>`
       : '';
   return `
-    <li class="structItem structItem--thread${thread.is_unread ? ' is-unread' : ''}${extraClass ? ` ${extraClass}` : ''}"${extraStyle ? ` style="${extraStyle}"` : ''}>
+    <li class="structItem structItem--thread${thread.is_unread ? ' is-unread' : ''}${thread.is_deleted ? ' is-deleted' : ''}${extraClass ? ` ${extraClass}` : ''}"${extraStyle ? ` style="${extraStyle}"` : ''}>
       <div class="structItem-cell structItem-cell--icon">
         <div class="structItem-iconContainer">
           <a href="${userPath(starter)}" class="avatar avatar--s">${avatarMarkup(starter, 's')}</a>
@@ -76,7 +79,7 @@ export function postRow(post, thread, perPage, { extraClass = '', extraStyle = '
   const title = (thread && thread.title) || `Bài #${post.post_id}`;
   const href = postPath(post, { thread_id: post.thread_id, ...thread }, perPage);
   return `
-    <li class="structItem structItem--thread${extraClass ? ` ${extraClass}` : ''}"${extraStyle ? ` style="${extraStyle}"` : ''}>
+    <li class="structItem structItem--thread${post.is_deleted ? ' is-deleted' : ''}${extraClass ? ` ${extraClass}` : ''}"${extraStyle ? ` style="${extraStyle}"` : ''}>
       <div class="structItem-cell structItem-cell--icon">
         <div class="structItem-iconContainer">
           <a href="${userPath(author)}" class="avatar avatar--s">${avatarMarkup(author, 's')}</a>

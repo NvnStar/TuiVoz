@@ -105,14 +105,69 @@ export function parsePostPart(part) {
   };
 }
 
+// Soft-deleted posts are rendered for moderators as a sibling
+// <div class="message message--deleted message--post js-post" data-content="post-N">:
+// author cell + attribution + a "Đã xóa bởi X" notice, no body.
+export function parseDeletedPostPart(part) {
+  const idm = /data-content="post-(\d+)"/.exec(part);
+  if (!idm) return null;
+  const post_id = Number(idm[1]);
+  const openTag = /<div\b[^>]*>/i.exec(part)?.[0] || '';
+  const dataAuthor = attr(openTag, 'data-author');
+  const userAnchor = /<a\b[^>]*class="[^"]*\busername\b[^"]*"[^>]*>/i.exec(part)?.[0] || '';
+  const userInner = /<a\b[^>]*class="[^"]*\busername\b[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(part)?.[1] || '';
+  const username = stripTags(userInner) || dataAuthor;
+  let user_id = Number(attr(userAnchor, 'data-user-id')) || 0;
+  if (!user_id) user_id = Number(/\/u\/[^"/]+\.(\d+)\//.exec(userAnchor)?.[1]) || 0;
+  const avatarUrl = parseAuthorAvatar(part);
+  const post_date = timeFromTag(/<time\b[^>]*>/i.exec(part)?.[0] || '');
+  let deleted_by = '';
+  let delete_date = 0;
+  const noticeAt = part.indexOf('messageNotice--deleted');
+  if (noticeAt >= 0) {
+    const notice = part.slice(noticeAt, noticeAt + 1500);
+    const by = /Đã x[óo]a b[ởo]i\s+([\s\S]{0,80}?)<\/li>/i.exec(notice);
+    if (by) deleted_by = stripTags(by[1]);
+    const times = [...notice.matchAll(/<time\b[^>]*>/gi)];
+    delete_date = times.length ? timeFromTag(times[times.length - 1][0]) : 0;
+  }
+  return {
+    post_id,
+    thread_id: 0,
+    user_id,
+    username,
+    post_date,
+    message: '',
+    message_parsed: '',
+    position: null,
+    reaction_counts: {},
+    visitor_reaction_id: 0,
+    is_reacted_to: false,
+    is_bookmarked: false,
+    can_react: false,
+    can_edit: false,
+    can_soft_delete: false,
+    last_edit_date: 0,
+    is_deleted: true,
+    ...(deleted_by ? { deleted_by } : {}),
+    ...(delete_date ? { delete_date } : {}),
+    Attachments: [],
+    User: { user_id, username, avatar_urls: avatarUrls(avatarUrl) },
+  };
+}
+
 export function parsePosts(html) {
   const text = String(html);
-  const starts = [...text.matchAll(/<article\b[^>]*class="message message--post[^"]*"[^>]*>/gi)];
+  const blocks = [];
+  for (const m of text.matchAll(/<article\b[^>]*class="message message--post[^"]*"[^>]*>/gi)) blocks.push({ index: m.index, deleted: false });
+  for (const m of text.matchAll(/<div\b[^>]*class="[^"]*\bmessage message--deleted\b[^"]*"[^>]*>/gi)) blocks.push({ index: m.index, deleted: true });
+  blocks.sort((a, b) => a.index - b.index);
   const posts = [];
-  for (let i = 0; i < starts.length; i++) {
-    const start = starts[i].index;
-    const end = i + 1 < starts.length ? starts[i + 1].index : text.length;
-    const post = parsePostPart(text.slice(start, end));
+  for (let i = 0; i < blocks.length; i++) {
+    const start = blocks[i].index;
+    const end = i + 1 < blocks.length ? blocks[i + 1].index : text.length;
+    const part = text.slice(start, end);
+    const post = blocks[i].deleted ? parseDeletedPostPart(part) : parsePostPart(part);
     if (post) posts.push(post);
   }
   return posts;
@@ -130,6 +185,10 @@ export function parseThread(html, threadId) {
   if (!thread.reply_count && derived > 1) thread.reply_count = derived - 1;
   const totalPosts = thread.reply_count ? thread.reply_count + 1 : (derived > 1 || page.last_page > 1 ? derived : posts.length);
   const pagination = withTotal(page, totalPosts);
-  if (firstPos === null) posts.length && posts.forEach((p, i) => { p.position = (pagination.current_page - 1) * PER_PAGE + i; });
+  if (firstPos === null) {
+    // Deleted posts don't take a number: voz numbers visible posts only (#31.803 → #31.804).
+    let nextPos = (pagination.current_page - 1) * PER_PAGE;
+    for (const post of posts) post.position = post.is_deleted ? null : nextPos++;
+  }
   return { thread, posts, pagination };
 }
