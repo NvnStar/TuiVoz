@@ -194,9 +194,9 @@ export function postHtml(post, thread, page, kind = 'thread', { id = '', extraCl
           <div class="message-main">
             <header class="message-attribution">
               <ul class="message-attribution-main">
-                <li><a href="${withPage(threadPath(thread), page)}#post-${post.post_id}"><time data-post-time title="${esc(fullDate(post.post_date))}">${postDate(post.post_date, 'thread')}</time></a></li>
+                ${deleted ? '' : `<li><a href="${withPage(threadPath(thread), page)}#post-${post.post_id}"><time data-post-time title="${esc(fullDate(post.post_date))}">${postDate(post.post_date, 'thread')}</time></a></li>`}
                 ${deletedNotice}
-                ${edited ? `<li>${edited}</li>` : ''}
+                ${!deleted && edited ? `<li>${edited}</li>` : ''}
               </ul>
               <ul class="message-attribution-opposite">
                 <li><button class="post-bookmark" type="button" data-bookmark="${post.post_id}" aria-pressed="${!!post.is_bookmarked}" title="${post.is_bookmarked ? 'Bỏ đánh dấu' : 'Đánh dấu bài viết'}" aria-label="${post.is_bookmarked ? 'Bỏ đánh dấu' : 'Đánh dấu bài viết'}">${ICON_BOOKMARK}</button></li>
