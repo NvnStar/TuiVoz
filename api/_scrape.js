@@ -493,6 +493,94 @@ function rewritePostImages(html) {
     });
 }
 
+// { inner, end } of the element whose opening tag begins at `start`.
+function elementSpan(html, start, tag) {
+  const gt = html.indexOf('>', start);
+  if (gt < 0) return null;
+  const re = new RegExp(`<\\/?${tag}\\b`, 'gi');
+  re.lastIndex = gt + 1;
+  let depth = 1;
+  let m;
+  while ((m = re.exec(html))) {
+    if (m[0][1] === '/') {
+      depth--;
+      if (!depth) {
+        const closeEnd = html.indexOf('>', m.index);
+        return { inner: html.slice(gt + 1, m.index), end: closeEnd < 0 ? html.length : closeEnd + 1 };
+      }
+    } else {
+      depth++;
+    }
+  }
+  return null;
+}
+
+// voz forum HTML renders [QUOTE] as <blockquote class="bbCodeBlock bbCodeBlock--quote"> with a
+// .bbCodeBlock-title row and .bbCodeBlock-expandContent; TuiVoz web + Android expect the
+// XenForo API shape: <blockquote class="xfBb-quote" data-name="…"> with a lead quote-source link.
+function convertQuoteBlock(openTag, inner) {
+  let name = attr(openTag, 'data-quote').trim();
+  let postId = Number((/\bpost:\s*(\d+)/.exec(attr(openTag, 'data-source')) || [])[1]) || 0;
+  let body = inner;
+
+  const titleCls = body.search(/class="[^"]*bbCodeBlock-title[^"]*"/i);
+  if (titleCls >= 0) {
+    const start = body.lastIndexOf('<div', titleCls);
+    const span = start >= 0 ? elementSpan(body, start, 'div') : null;
+    if (span) {
+      if (!postId) postId = Number((/\/goto\/post\?id=(\d+)/.exec(span.inner) || [])[1]) || 0;
+      if (!name) {
+        const linkText = stripTags(/<a\b[^>]*>([\s\S]*?)<\/a>/.exec(span.inner)?.[1] || '');
+        name = linkText.replace(/\s*(?:đã nói|said)\s*:?\s*$/i, '').trim();
+      }
+      body = body.slice(0, start) + body.slice(span.end);
+    }
+  }
+
+  const expandCls = body.search(/class="[^"]*bbCodeBlock-expandContent[^"]*"/i);
+  if (expandCls >= 0) {
+    const start = body.lastIndexOf('<div', expandCls);
+    const span = start >= 0 ? elementSpan(body, start, 'div') : null;
+    if (span) body = span.inner;
+  } else {
+    const linkCls = body.search(/class="[^"]*bbCodeBlock-expandLink[^"]*"/i);
+    if (linkCls >= 0) {
+      const start = body.lastIndexOf('<div', linkCls);
+      const span = start >= 0 ? elementSpan(body, start, 'div') : null;
+      if (span) body = body.slice(0, start) + body.slice(span.end);
+    }
+    const contentCls = body.search(/class="[^"]*bbCodeBlock-content[^"]*"/i);
+    if (contentCls >= 0) {
+      const start = body.lastIndexOf('<div', contentCls);
+      const span = start >= 0 ? elementSpan(body, start, 'div') : null;
+      if (span) body = span.inner;
+    }
+  }
+
+  body = normalizeQuotes(body).trim();
+  const safeName = escAttr(name);
+  if (!postId) return `<blockquote class="xfBb-quote" data-name="${safeName}">${body}</blockquote>`;
+  return `<blockquote class="xfBb-quote has-quote-source" data-name="${safeName}"><a class="quote-source" href="/p/${postId}/">${safeName} đã viết: ↑</a>\n${body}</blockquote>`;
+}
+
+function normalizeQuotes(html) {
+  if (!/bbCodeBlock--quote/i.test(html)) return html;
+  let out = '';
+  let pos = 0;
+  const re = /<blockquote\b[^>]*>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const openTag = m[0];
+    if (!/bbCodeBlock--quote/i.test(attr(openTag, 'class'))) continue;
+    const span = elementSpan(html, m.index, 'blockquote');
+    if (!span) continue;
+    out += html.slice(pos, m.index) + convertQuoteBlock(openTag, span.inner);
+    pos = span.end;
+    re.lastIndex = span.end;
+  }
+  return pos ? out + html.slice(pos) : html;
+}
+
 function htmlToText(html) {
   return decodeEntities(
     String(html || '')
@@ -562,7 +650,7 @@ function parsePostPart(part) {
   const bodyIdx = part.indexOf('message-body js-selectToQuote');
   if (bodyIdx >= 0) {
     const wrap = part.indexOf('<div class="bbWrapper">', bodyIdx);
-    if (wrap >= 0) parsedHtml = rewritePostImages(balancedDiv(part, wrap));
+    if (wrap >= 0) parsedHtml = normalizeQuotes(rewritePostImages(balancedDiv(part, wrap)));
   }
   const message = htmlToText(parsedHtml);
 
@@ -739,7 +827,7 @@ function parseConversationMessagePart(part) {
   const bodyIdx = part.indexOf('message-body js-selectToQuote');
   if (bodyIdx >= 0) {
     const wrap = part.indexOf('<div class="bbWrapper">', bodyIdx);
-    if (wrap >= 0) parsedHtml = rewritePostImages(balancedDiv(part, wrap));
+    if (wrap >= 0) parsedHtml = normalizeQuotes(rewritePostImages(balancedDiv(part, wrap)));
   }
   const lastEdit = /message-lastEdit[\s\S]{0,400}?<time\b[^>]*>/i.exec(part)?.[0] || '';
   return {
