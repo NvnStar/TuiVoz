@@ -68,5 +68,8 @@ export function postPage(post, perPage) {
 // Post permalink: ?post= can't resolve its page, so lists link via this.
 export function postPath(post, thread, perPage) {
   const page = postPage(post, perPage);
-  return `${withPage(threadPath({ thread_id: post.thread_id || thread?.thread_id, title: thread?.title }), page || 1)}#post-${post.post_id}`;
+  const threadId = post.thread_id || thread?.thread_id;
+  // Bookmark rows carry no position/thread: /p/<id>/ lets the router find the page.
+  if (!threadId || page == null) return `/p/${post.post_id}/`;
+  return `${withPage(threadPath({ thread_id: threadId, title: thread?.title }), page)}#post-${post.post_id}`;
 }

@@ -1253,6 +1253,129 @@ function cachedSmilies() {
   return SMILIE_CACHE.payload && Date.now() - SMILIE_CACHE.t < SMILIE_CACHE_TTL ? SMILIE_CACHE.payload : null;
 }
 
+
+// ── Remaining reads: watched list, users, reactions, stats/warnings ─────────
+
+export function parseUserProfile(html, userId) {
+  const text = String(html);
+  const name = stripTags(/<span[^>]*class="[^"]*username[^"]*"[^>]*>([\s\S]*?)<\/span>/.exec(text)?.[1] || '')
+    || stripTags(/<h1[^>]*>([\s\S]*?)<\/h1>/.exec(text)?.[1] || '');
+  let avatar = /<img[^>]*class="[^"]*avatar[^"]*"[^>]*src="([^"]+)"/.exec(text)?.[1]
+    || (/data\.voz\.vn\/avatars\/[^"\s]+/.exec(text)?.[0] || '');
+  if (avatar && !/^https?:\/\//i.test(avatar)) avatar = `https://${avatar.replace(/^\/+/, '')}`;
+  // Raw dd inner first: the join date only survives inside the <time> tag.
+  const pairRaw = (label) => {
+    const re = new RegExp(`<dt[^>]*>\\s*${label}\\s*</dt>\\s*<dd[^>]*>([\\s\\S]{0,400}?)</dd>`, 'i');
+    const m = re.exec(text);
+    return m ? m[1] : '';
+  };
+  const pair = (label) => stripTags(pairRaw(label)).replace(/\s+/g, ' ').trim();
+  const messageCount = parseCount(pair('Bài viết'));
+  const reactionScore = parseCount(pair('Điểm cảm xúc'));
+  const joinTime = /data-timestamp="(\d+)"/.exec(pairRaw('Đã tham gia'));
+  const registerDate = joinTime ? Number(joinTime[1]) : 0;
+  const trophy = parseCount(pair('Điểm'));
+  const titleTag = /<span[^>]*class="[^"]*userTitle[^"]*"[^>]*>([\s\S]*?)<\/span>/.exec(text)?.[1] || '';
+  return {
+    user_id: Number(userId) || 0,
+    username: name,
+    avatar_urls: avatar ? avatarUrls(avatar) : { s: '', m: '', l: '' },
+    message_count: messageCount,
+    reaction_score: reactionScore,
+    register_date: registerDate,
+    trophy_points: parseCount(trophy),
+    ...(titleTag ? { user_title: stripTags(titleTag) } : {}),
+  };
+}
+
+
+// /account/bookmarks — one contentRow per bookmarked post; REST shape is
+// {bookmarks:[{bookmark_id, bookmark_date, Post:{…, Thread:{…}}}], pagination}.
+export function parseBookmarks(html) {
+  const text = String(html);
+  const bookmarks = [];
+  for (const chunk of text.split(/(?=<li class="block-row block-row--separated)/).slice(1)) {
+    const postId = Number(/(?:href=")?\/p\/(\d+)\/bookmark/.exec(chunk)?.[1]) || 0;
+    if (!postId) continue;
+    // Labeled bookmarks link the thread (/t/<slug>.<id>/); untitled ones link /p/<id>/
+    // with the thread title inside "Bài viết trong chủ đề '…'" (no thread id).
+    const threadHref = /<a href="([^"]*\/t\/([^"/]+)\.(\d+)\/)"[^>]*>([\s\S]*?)<\/a>/.exec(chunk);
+    const titleBlock = /<div class="contentRow-title">([\s\S]*?)<\/div>/.exec(chunk)?.[1] || '';
+    const threadId = Number(threadHref?.[3]) || 0;
+    const rawTitle = threadHref ? decodeEntities(stripTags(threadHref[4])) : decodeEntities(stripTags(titleBlock));
+    const title = rawTitle.replace(/^.*?trong chủ đề\s+/i, '').replace(/^Chủ đề\s+/, '').replace(/^['"“]|['"”]$/g, '').trim();
+    const snippetBlock = /<div class="contentRow-snippet">([\s\S]*?)<\/div>/.exec(chunk)?.[1] || '';
+    const message = decodeEntities(stripTags(snippetBlock)).replace(/\s+/g, ' ').trim();
+    const user = /<a href="\/u\/([^/"]+)\.(\d+)\/"[^>]*class="[^"]*username/.exec(chunk)
+      || /<a href="\/u\/([^/"]+)\.(\d+)\/"/.exec(chunk);
+    const username = user ? decodeURIComponent(user[1]) : '';
+    const userId = user ? Number(user[2]) : 0;
+    const avatar = /<img[^>]*src="([^"]*\/avatars\/[^"]*)"/.exec(chunk)?.[1] || '';
+    const dateMatch = /<time[^>]*data-timestamp="(\d+)"/.exec(chunk);
+    bookmarks.push({
+      bookmark_id: postId,
+      bookmark_date: dateMatch ? Number(dateMatch[1]) : 0,
+      Post: {
+        post_id: postId,
+        thread_id: threadId,
+        user_id: userId,
+        username,
+        post_date: 0,
+        message,
+        message_parsed: '',
+        position: null,
+        User: { user_id: userId, username, avatar_urls: avatar ? avatarUrls(decodeEntities(avatar)) : { s: '', m: '', l: '' } },
+        Thread: { thread_id: threadId, title, slug: threadHref?.[2] || '' },
+      },
+    });
+  }
+  const page = findPagination(text);
+  return { bookmarks, pagination: withTotal(page, pageTotal(page, bookmarks.length)) };
+}
+
+// /u/find?q=&_xfResponseType=json returns {results:[{id, iconHtml}]} with the
+// user id + avatar inside iconHtml; REST /users/find-name returns {exact, recommendations}.
+export function parseFindUsers(text, query) {
+  let json = null;
+  try { json = JSON.parse(String(text || '')); } catch { json = null; }
+  const rows = Array.isArray(json?.results) ? json.results : [];
+  const users = [];
+  for (const row of rows) {
+    const username = String(row?.id || row?.text || '').trim();
+    if (!username) continue;
+    const icon = String(row?.iconHtml || '');
+    const user_id = Number(/data-user-id="(\d+)"/.exec(icon)?.[1]) || 0;
+    const avatar = /<img[^>]*src="([^"]+)"/.exec(icon)?.[1] || '';
+    users.push({ user_id, username, avatar_urls: avatar ? avatarUrls(avatar) : { s: '', m: '', l: '' } });
+  }
+  const q = String(query || '').trim().toLowerCase();
+  const exact = users.find((u) => u.username.toLowerCase() === q) || null;
+  return exact ? { exact, recommendations: users.filter((u) => u !== exact) } : { recommendations: users };
+}
+
+// /p/{id}/reactions — same rows parseReactionRows (v1) reads, kept local here.
+export function parseReactionUsers(html, postId) {
+  const rows = [];
+  for (const chunk of String(html || '').split(/block-row--separated/).slice(1)) {
+    const userId = /data-user-id="(\d+)"/.exec(chunk)?.[1];
+    if (!userId) continue;
+    const userMatch = /<a[^>]*class="[^"]*username[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(chunk)
+      || /<a[^>]*data-user-id="\d+"[^>]*>([\s\S]*?)<\/a>/i.exec(chunk);
+    const reactionId = /data-reaction-id="(\d+)"/.exec(chunk)?.[1];
+    const imgTag = /<img[^>]*class="[^"]*reaction-image[^"]*"[^>]*>/i.exec(chunk)?.[0] || '';
+    const avatar = /<img[^>]*class="[^"]*avatar[^"]*"[^>]*src="([^"]+)"/i.exec(chunk)?.[1]
+      || /<img[^>]*src="([^"]*avatars[^"]*)"[^>]*>/i.exec(chunk)?.[1];
+    rows.push({
+      user_id: Number(userId),
+      username: userMatch ? decodeEntities(stripTags(userMatch[1])) : '',
+      reaction_id: reactionId ? Number(reactionId) : null,
+      reaction_title: imgTag ? decodeEntities(attr(imgTag, 'alt')) : null,
+      avatar_url: avatar ? decodeEntities(avatar) : '',
+    });
+  }
+  return { post_id: Number(postId) || 0, users: rows };
+}
+
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 function fail(status, code, message, details) {
@@ -1619,6 +1742,20 @@ async function scrapeEditPost({ site, request, postId, body }) {
     _xfWithData: 1,
     _xfRequestUri: `/posts/${postId}/edit`,
   };
+  // A thread's first post edits through the thread form: it needs its title + prefix,
+  // otherwise voz rejects the save with "Nhập tiêu đề hợp lệ.".
+  const titleInput = /<input\b[^>]*name="title"[^>]*>/.exec(page.text)?.[0] || '';
+  if (titleInput) {
+    const currentTitle = decodeEntities(/\bvalue="([^"]*)"/.exec(titleInput)?.[1] || '');
+    const nextTitle = String(body?.title ?? '').trim() || currentTitle;
+    if (nextTitle) editPayload.title = nextTitle;
+    const prefixBlock = /<select\b[^>]*name="prefix_id"[^>]*>([\s\S]*?)<\/select>/.exec(page.text)?.[1] || '';
+    if (prefixBlock) {
+      const selected = /<option\b[^>]*value="(\d+)"[^>]*selected\b[^>]*>/.exec(prefixBlock)?.[1];
+      const wanted = body?.prefix_id !== undefined ? Number(body.prefix_id) : Number(selected || 0);
+      if (wanted > 0) editPayload.prefix_id = wanted;
+    }
+  }
   attachUploadFields(editPayload, body?.attachment_key, { post_id: postId });
   const res = await writePost(site, decodeEntities(formAction), editPayload, jar, page.url);
   const err = writeError(res);
@@ -1952,6 +2089,343 @@ async function scrapeCreateThread({ site, request, body }) {
   return { ok: true, status: 200, payload: { thread: parsed.thread, pagination: parsed.pagination } };
 }
 
+
+// ── Remaining writes: watch, bookmark, mark-read, alerts, DM create/leave, report, thread edit/delete/move, warn ──
+
+function watchButton(html) {
+  const m = /<a\b[^>]*href="(\/t\/[^"]+\/watch)"[^>]*>[\s\S]{0,160}?<span[^>]*>\s*([^<]+)</.exec(html)
+    || /<a\b[^>]*href="(\/t\/[^"]+\/watch)"[^>]*>([^<]+)</.exec(html);
+  if (!m) return { href: '', watching: false };
+  return { href: decodeEntities(m[1]), watching: /ngừng/i.test(decodeEntities(m[2])) };
+}
+
+function threadSlugPath(html) {
+  return /\/t\/([^"\/\s]+\.\d+)\//.exec(String(html))?.[1] || '';
+}
+
+// POST /voz/threads/{id}/watch {state: 'watch'|'unwatch'} — voz toggles /t/<slug>/watch
+// (stop=1 to unwatch, plain POST to watch) and answers {status:'ok', switchKey}.
+async function scrapeWatchThread({ site, request, threadId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để theo dõi chủ đề.');
+  }
+  const want = body?.state ? String(body.state) === 'watch' : body?.watch !== false;
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/t/${threadId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const { href, watching } = watchButton(page.text);
+  if (!href) return fail(403, 'scrape_write_denied', 'Không thấy nút theo dõi trên chủ đề này.');
+  const state = want ? 'watch' : 'unwatch';
+  if (watching === want) return { ok: true, status: 200, payload: { success: true, state } };
+  const token = xfTokenFrom(page.text);
+  if (!token) return fail(403, 'scrape_write_denied', 'Không lấy được mã CSRF của voz.vn.');
+  const payload = { _xfToken: token, _xfResponseType: 'json', _xfWithData: 1, _xfRequestUri: `/t/${threadId}/` };
+  if (!want) payload.stop = 1;
+  const res = await writePost(site, href, payload, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true, state } };
+}
+
+// POST /voz/posts/{id}/bookmark {state: 'bookmark'|'unbookmark'}.
+// voz: POST /p/<id>/bookmark (JSON _xfToken + message) saves; ?delete=1 removes.
+// Answer carries switchKey 'bookmarked'|'bookmarkremoved'.
+async function scrapeBookmarkPost({ site, request, postId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đánh dấu bài viết.');
+  }
+  const want = body?.state ? String(body.state) === 'bookmark' : body?.bookmark !== false;
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/p/${postId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(page.text);
+  if (!token) return fail(403, 'scrape_write_denied', 'Không lấy được mã CSRF của voz.vn.');
+  const target = `/p/${postId}/bookmark${want ? '' : '?delete=1'}`;
+  const res = await writePost(site, target, {
+    message: '',
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/p/${postId}/`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true, state: want ? 'bookmark' : 'unbookmark' } };
+}
+
+// POST /threads/{id}/mark-read — voz marks a thread read with the thread's token.
+async function scrapeMarkThreadRead({ site, request, threadId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đánh dấu đã đọc.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/t/${threadId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const slug = threadSlugPath(page.text);
+  const token = xfTokenFrom(page.text);
+  if (slug && token) {
+    // Best effort: voz may answer 404/405 for some accounts; read state is cosmetic.
+    await writePost(site, `/t/${slug}/mark-read`, {
+      date: Number(body?.date) || Math.floor(Date.now() / 1000),
+      _xfToken: token,
+      _xfResponseType: 'json',
+      _xfWithData: 1,
+      _xfRequestUri: `/t/${threadId}/`,
+    }, jar, page.url);
+  }
+  return { ok: true, status: 200, payload: { success: true } };
+}
+
+// POST /conversations/{id}/mark-read — opening the conversation page marks it read.
+async function scrapeMarkConversationRead({ site, request, conversationId }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đánh dấu đã đọc.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/direct-messages/${conversationId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  return { ok: true, status: 200, payload: { success: true } };
+}
+
+// POST /alerts/{id}/mark — voz's HTML only offers "mark all alerts read".
+async function scrapeMarkAlert({ site, request, alertId }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để đánh dấu thông báo.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, '/account/alerts', jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(page.text);
+  if (token) {
+    await writePost(site, '/account/alerts/mark-read', {
+      _xfToken: token,
+      _xfResponseType: 'json',
+      _xfWithData: 1,
+      _xfRequestUri: '/account/alerts',
+    }, jar, page.url);
+  }
+  return { ok: true, status: 200, payload: { success: true, alert_id: Number(alertId) || 0 } };
+}
+
+// POST /conversations/ {recipient_ids, title, message} — voz's /direct-messages/add form.
+async function scrapeCreateConversation({ site, request, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để tạo hội thoại.');
+  }
+  const title = String(body?.title ?? '').trim();
+  const message = String(body?.message ?? '');
+  let ids = body?.recipient_ids ?? body?.recipients ?? [];
+  if (!Array.isArray(ids)) ids = [ids];
+  ids = ids.map((v) => Number(v)).filter((v) => v > 0);
+  if (!ids.length) return fail(400, 'missing_recipients', 'Thiếu người nhận.');
+  if (!message.trim()) return fail(400, 'empty_message', 'Nội dung tin nhắn trống.');
+  const jar = cookieJarFrom(request);
+  const recipients = [];
+  for (const uid of ids) {
+    const mp = await writeDoc(site, `/members/${uid}/`, jar);
+    const fromUrl = /\/u\/([^/"]+)\.\d+\//.exec(mp.url || '')?.[1];
+    const name = fromUrl ? decodeURIComponent(fromUrl) : (parseUserProfile(mp.text, uid).username || '');
+    if (name) recipients.push(name);
+  }
+  if (!recipients.length) return fail(404, 'recipients_not_found', 'Không tìm thấy người nhận.');
+  const page = await writeDoc(site, '/direct-messages/add', jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const formAction = /<form\b[^>]*action="([^"]*\/direct-messages\/add)"[^>]*>/i.exec(page.text)?.[1] || '/direct-messages/add';
+  const token = xfTokenFrom(page.text);
+  if (!token) return fail(403, 'scrape_write_denied', 'Không lấy được mã CSRF của voz.vn.');
+  const res = await writePost(site, decodeEntities(formAction), {
+    recipients: recipients.join(', '),
+    title,
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: '/direct-messages/add',
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  const target = String(res.json?.redirect || res.json?._redirect || res.location || '');
+  const convId = Number(/\/direct-messages\/(?:[^/"]*\.)?(\d+)/.exec(target)?.[1]) || 0;
+  if (!convId) return fail(502, 'scrape_write_failed', 'Đã tạo hội thoại nhưng không đọc được đường dẫn.');
+  const back = await writeDoc(site, `/direct-messages/${convId}/`, jar);
+  const parsed = parseConversation(back.text, convId);
+  return { ok: true, status: 200, payload: { conversation: parsed.conversation, messages: parsed.messages, pagination: parsed.pagination } };
+}
+
+// DELETE /conversations/{id}/ — voz's /direct-messages/<slug>/leave.
+async function scrapeLeaveConversation({ site, request, conversationId }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để rời hội thoại.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/direct-messages/${conversationId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const href = /href="(\/direct-messages\/[^"]+\/leave)"/.exec(page.text)?.[1];
+  if (!href) return fail(403, 'scrape_write_denied', 'Không thấy nút rời hội thoại.');
+  const token = xfTokenFrom(page.text);
+  if (!token) return fail(403, 'scrape_write_denied', 'Không lấy được mã CSRF của voz.vn.');
+  const res = await writePost(site, decodeEntities(href), {
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/direct-messages/${conversationId}/`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true, conversation_id: conversationId } };
+}
+
+// POST /voz/posts/{id}/report {message} — voz's /posts/<id>/report overlay.
+async function scrapeReportPost({ site, request, postId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để báo cáo bài viết.');
+  }
+  const message = String(body?.message ?? '').trim();
+  if (!message) return fail(400, 'empty_message', 'Chưa nhập nội dung báo cáo.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/posts/${postId}/report`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const formAction = /<form\b[^>]*action="([^"]*\/report)"[^>]*>/i.exec(page.text)?.[1] || `/posts/${postId}/report`;
+  const token = xfTokenFrom(page.text);
+  if (!token) return fail(403, 'scrape_write_denied', 'Không lấy được mã CSRF của voz.vn.');
+  const res = await writePost(site, decodeEntities(formAction), {
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/posts/${postId}/report`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true } };
+}
+
+// POST /threads/{id}/ — edit a thread's title / prefix via /threads/<id>/edit.
+async function scrapeEditThread({ site, request, threadId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để sửa chủ đề.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/threads/${threadId}/edit`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const formAction = /<form\b[^>]*action="([^"]*\/edit)"[^>]*>/i.exec(page.text)?.[1] || '';
+  const token = xfTokenFrom(page.text);
+  if (!formAction || !token) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Không sửa được chủ đề này.');
+  }
+  // The form's select carries the current prefix; without it voz clears the prefix.
+  const titleTag = /<input\b[^>]*name="title"[^>]*>/.exec(page.text)?.[0] || '';
+  const keepTitle = decodeEntities(/\bvalue="([^"]*)"/.exec(titleTag)?.[1] || '');
+  const prefixBlock = /<select\b[^>]*name="prefix_id"[^>]*>([\s\S]*?)<\/select>/.exec(page.text)?.[1] || '';
+  const selectedPrefix = /<option\b[^>]*value="(\d+)"[^>]*selected\b[^>]*>/.exec(prefixBlock)?.[1];
+  const payload = {
+    title: String(body?.title ?? '').trim() || keepTitle,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/threads/${threadId}/edit`,
+  };
+  const wantedPrefix = body?.prefix_id !== undefined ? Number(body.prefix_id) : Number(selectedPrefix || 0);
+  if (wantedPrefix > 0) payload.prefix_id = wantedPrefix;
+  const res = await writePost(site, decodeEntities(formAction), payload, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  const threadDoc = await writeDoc(site, `/t/${threadId}/`, jar);
+  const parsed = parseThread(threadDoc.text, threadId);
+  return { ok: true, status: 200, payload: { thread: parsed.thread } };
+}
+
+// DELETE /threads/{id}/ — voz's /threads/<id>/delete overlay.
+async function scrapeDeleteThread({ site, request, threadId }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để xoá chủ đề.');
+  }
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/threads/${threadId}/delete`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const formAction = /<form\b[^>]*action="([^"]*\/delete)"[^>]*>/i.exec(page.text)?.[1] || '';
+  const token = xfTokenFrom(page.text);
+  if (!formAction || !token) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Không xoá được chủ đề này.');
+  }
+  const res = await writePost(site, decodeEntities(formAction), {
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/threads/${threadId}/delete`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true, thread_id: threadId } };
+}
+
+// POST /threads/{id}/move — mod tool: overlay /threads/<id>/move, form field node_id.
+async function scrapeMoveThread({ site, request, threadId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để di chuyển chủ đề.');
+  }
+  const nodeId = Number(body?.target_node_id ?? body?.node_id) || 0;
+  if (!nodeId) return fail(400, 'missing_node', 'Thiếu target_node_id.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/threads/${threadId}/move`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const formAction = /<form\b[^>]*action="([^"]*\/move)"[^>]*>/i.exec(page.text)?.[1] || '';
+  const token = xfTokenFrom(page.text);
+  if (!formAction || !token) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Không di chuyển được chủ đề này.');
+  }
+  const res = await writePost(site, decodeEntities(formAction), {
+    node_id: nodeId,
+    starter_alert: body?.starter_alert ? 1 : 0,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/threads/${threadId}/move`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true } };
+}
+
+// POST /voz/posts/{id}/warn — mod warning via /posts/<id>/warn overlay.
+async function scrapeWarnPost({ site, request, postId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để cảnh cáo.');
+  }
+  const definition = Number(body?.warning_definition_id) || 0;
+  if (!definition) return fail(400, 'missing_definition', 'Thiếu warning_definition_id.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/posts/${postId}/warn`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  const formAction = /<form\b[^>]*action="([^"]*\/warn)"[^>]*>/i.exec(page.text)?.[1] || '';
+  const token = xfTokenFrom(page.text);
+  if (!formAction || !token) {
+    return fail(403, 'scrape_write_denied', htmlErrorText(page.text) || 'Không cảnh cáo được bài viết này.');
+  }
+  const res = await writePost(site, decodeEntities(formAction), {
+    warning_definition_id: definition,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: `/posts/${postId}/warn`,
+  }, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  return { ok: true, status: 200, payload: { success: true } };
+}
+
 function scrapeWrite({ request, site, path, body, query, verb = 'POST', rawBody = null, contentType = '' }) {
   let m = null;
   if (verb === 'POST' && path === '/threads/') {
@@ -1987,6 +2461,45 @@ function scrapeWrite({ request, site, path, body, query, verb = 'POST', rawBody 
   if ((m = /^\/attachments\/(\d+)\/$/.exec(path))) {
     if (verb === 'DELETE') return scrapeAttachmentDelete({ site, request, attachmentId: Number(m[1]), query, body });
     return null;
+  }
+  if (verb === 'POST' && (m = /^\/voz\/threads\/(\d+)\/watch\/$/.exec(path))) {
+    return scrapeWatchThread({ site, request, threadId: Number(m[1]), body });
+  }
+  if (verb === 'POST' && (m = /^\/voz\/posts\/(\d+)\/bookmark\/$/.exec(path))) {
+    return scrapeBookmarkPost({ site, request, postId: Number(m[1]), body });
+  }
+  if (verb === 'POST' && (m = /^\/voz\/posts\/(\d+)\/report\/$/.exec(path))) {
+    return scrapeReportPost({ site, request, postId: Number(m[1]), body });
+  }
+  if (verb === 'POST' && (m = /^\/voz\/posts\/(\d+)\/warn\/$/.exec(path))) {
+    return scrapeWarnPost({ site, request, postId: Number(m[1]), body });
+  }
+  if (verb === 'POST' && path === '/voz/signals/') {
+    return { ok: true, status: 200, payload: { success: true } };
+  }
+  if (verb === 'POST' && (m = /^\/threads\/(\d+)\/mark-read\/$/.exec(path))) {
+    return scrapeMarkThreadRead({ site, request, threadId: Number(m[1]), body });
+  }
+  if (verb === 'POST' && (m = /^\/threads\/(\d+)\/move\/$/.exec(path))) {
+    return scrapeMoveThread({ site, request, threadId: Number(m[1]), body });
+  }
+  if (verb === 'POST' && (m = /^\/threads\/(\d+)\/$/.exec(path))) {
+    return scrapeEditThread({ site, request, threadId: Number(m[1]), body });
+  }
+  if (verb === 'DELETE' && (m = /^\/threads\/(\d+)\/$/.exec(path))) {
+    return scrapeDeleteThread({ site, request, threadId: Number(m[1]) });
+  }
+  if (verb === 'POST' && path === '/conversations/') {
+    return scrapeCreateConversation({ site, request, body });
+  }
+  if (verb === 'POST' && (m = /^\/conversations\/(\d+)\/mark-read\/$/.exec(path))) {
+    return scrapeMarkConversationRead({ site, request, conversationId: Number(m[1]) });
+  }
+  if (verb === 'DELETE' && (m = /^\/conversations\/(\d+)\/$/.exec(path))) {
+    return scrapeLeaveConversation({ site, request, conversationId: Number(m[1]) });
+  }
+  if (verb === 'POST' && (m = /^\/alerts\/(\d+)\/mark\/$/.exec(path))) {
+    return scrapeMarkAlert({ site, request, alertId: Number(m[1]) });
   }
   return null;
 }
@@ -2059,6 +2572,57 @@ export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn'
   if (path === '/voz/app-config/') {
     return { ok: true, status: 200, payload: { maintenance: { active: false, message: '' } } };
   }
+
+  // /voz/watched-threads — HTML /watched/threads, same thread rows as a forum list.
+  if (path === '/voz/watched-threads/') {
+    const res = await fetchPage(site, request, `/watched/threads${page > 1 ? `?page=${page}` : ''}`);
+    const bad = challengeOrFail(res, request);
+    if (bad) return bad;
+    return { ok: true, status: 200, payload: parseThreadList(res.text) };
+  }
+
+  // /voz/bookmarks — voz's /account/bookmarks page.
+  if (path === '/voz/bookmarks/') {
+    const res = await fetchPage(site, request, `/account/bookmarks${page > 1 ? `?page=${page}` : ''}`);
+    if (/\/login(\/|\?|$)/.test(res.url || '') || /<title>\s*(?:Log in|Đăng nhập)/i.test(res.text)) {
+      return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để xem dấu trang.');
+    }
+    const bad = challengeOrFail(res, request);
+    if (bad) return bad;
+    return { ok: true, status: 200, payload: parseBookmarks(res.text) };
+  }
+
+  // /users/find-name?username= — voz autocomplete /u/find.
+  if (path === '/users/find-name/') {
+    const q = String(query?.username || query?.q || '').trim();
+    if (!q) return { ok: true, status: 200, payload: { recommendations: [] } };
+    const res = await fetchPage(site, request, `/u/find?q=${encodeURIComponent(q)}&_xfResponseType=json`);
+    const bad = challengeOrFail(res, request);
+    if (bad) return bad;
+    return { ok: true, status: 200, payload: parseFindUsers(res.text, q) };
+  }
+
+  // /users/{id}/ — member page (redirects to /u/<name>.<id>/).
+  const userPath = /^\/users\/(\d+)\/$/.exec(path);
+  if (userPath) {
+    const res = await fetchPage(site, request, `/members/${userPath[1]}/`);
+    const bad = challengeOrFail(res, request);
+    if (bad) return bad;
+    return { ok: true, status: 200, payload: { user: parseUserProfile(res.text, Number(userPath[1])) } };
+  }
+
+  // /posts/{id}/reactions — reactor list page.
+  const reactPath = /^\/posts\/(\d+)\/reactions\/$/.exec(path);
+  if (reactPath) {
+    const res = await fetchPage(site, request, `/p/${reactPath[1]}/reactions`);
+    const bad = challengeOrFail(res, request);
+    if (bad) return bad;
+    return { ok: true, status: 200, payload: parseReactionUsers(res.text, Number(reactPath[1])) };
+  }
+
+  // /stats and /voz/warnings have no HTML equivalent; answer empties so clients render.
+  if (path === '/stats/') return { ok: true, status: 200, payload: { stats: {} } };
+  if (path === '/voz/warnings/') return { ok: true, status: 200, payload: { warnings: [] } };
 
   // /alerts/?page=N&unread=bool
   if (path === '/alerts/') {

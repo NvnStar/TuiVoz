@@ -370,10 +370,20 @@ function parseReactionRows(html) {
   return rows;
 }
 
-async function loadReactionUsers(ctx, request, postId) {
+async function loadReactionUsers(ctx, request, postId, session = null) {
   const key = String(postId);
   const hit = REACTOR_CACHE.get(key);
   if (hit && Date.now() - hit.t < REACTOR_TTL) return hit.v;
+  // Scrape mode has no session cookie on the request (app sends only a Bearer),
+  // so read the reactor list through the scrape path that knows the stored cookie.
+  if (!resolveTransport(request).rest) {
+    const scraped = await scrapeCall({ request, xfPath: `/posts/${postId}/reactions`, site: ctx.SITE, forumCookie: sessionForumCookie(session) });
+    if (scraped.ok && scraped.payload && Array.isArray(scraped.payload.users)) {
+      REACTOR_CACHE.set(key, { t: Date.now(), v: scraped.payload.users });
+      if (REACTOR_CACHE.size > 200) REACTOR_CACHE.delete(REACTOR_CACHE.keys().next().value);
+      return scraped.payload.users;
+    }
+  }
   const res = await callForum(ctx, request, `/p/${encodeURIComponent(postId)}/reactions`, {
     headers: { Accept: 'text/html,application/xhtml+xml' },
   });
@@ -782,7 +792,7 @@ export async function handleV1(request, url, ctx) {
   }
   if (method === 'GET' && (m = path.match(/^\/api\/v1\/posts\/(\d+)\/reactions$/))) {
     try {
-      const users = await loadReactionUsers(ctx, request, m[1]);
+      const users = await loadReactionUsers(ctx, request, m[1], session);
       return finish({ post_id: Number(m[1]), users });
     } catch (err) {
       return fail(502, 'reactions_unavailable', `Không tải được danh sách cảm xúc: ${err?.message || err}`);
