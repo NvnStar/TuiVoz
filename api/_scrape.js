@@ -68,6 +68,12 @@ function timeFromTag(tag) {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
 }
 
+// REST avatar_urls shape; all-empty means "no avatar" (skips avatar.js's guessed URL).
+function avatarUrls(src) {
+  const url = String(src || '').trim();
+  return { s: url, m: url, l: url };
+}
+
 // Inner HTML of a <div> whose opening tag starts at `start`.
 function balancedDiv(html, start) {
   const gt = html.indexOf('>', start);
@@ -515,6 +521,19 @@ function elementSpan(html, start, tag) {
   return null;
 }
 
+// Author avatar <img> inside the first .message-avatar wrapper only. Dynamic avatars
+// (users without a picture) render a letter <span>, no <img> — an unbounded regex would
+// walk into post images or the quick-reply block below and grab the viewer's avatar.
+function parseAuthorAvatar(part) {
+  const at = part.indexOf('class="message-avatar');
+  if (at < 0) return '';
+  const open = part.lastIndexOf('<div', at);
+  const span = open >= 0 ? elementSpan(part, open, 'div') : null;
+  const img = span ? /<img\b[^>]*>/i.exec(span.inner)?.[0] || '' : '';
+  const src = img ? attr(img, 'src') : '';
+  return /^https?:\/\//i.test(src) ? src : '';
+}
+
 // voz forum HTML renders [QUOTE] as <blockquote class="bbCodeBlock bbCodeBlock--quote"> with a
 // .bbCodeBlock-title row and .bbCodeBlock-expandContent; TuiVoz web + Android expect the
 // XenForo API shape: <blockquote class="xfBb-quote" data-name="…"> with a lead quote-source link.
@@ -636,8 +655,7 @@ function parsePostPart(part) {
   const nameTag = /<a\b[^>]*>/i.exec(nameBlock)?.[0] || '';
   const user_id = Number(attr(nameTag, 'data-user-id')) || 0;
   const username = stripTags(nameBlock) || dataAuthor;
-  const avatarTag = /<div class="message-avatar[\s\S]{0,900}?<img\b[^>]*>/i.exec(part)?.[0] || '';
-  const avatarUrl = attr(avatarTag, 'src');
+  const avatarUrl = parseAuthorAvatar(part);
   const titleBlock = /<h5 class="userTitle message-userTitle"[^>]*>([\s\S]*?)<\/h5>/.exec(part)?.[1] || '';
   const banners = [...part.matchAll(/<div class="userBanner[^"]*message-userBanner[^"]*"[^>]*>([\s\S]*?)<\/div>/gi)]
     .map((m) => ({ text: stripTags(m[1]) }))
@@ -695,7 +713,7 @@ function parsePostPart(part) {
     User: {
       user_id,
       username,
-      avatar_urls: avatarUrl ? { m: avatarUrl, l: avatarUrl, s: avatarUrl } : {},
+      avatar_urls: avatarUrls(avatarUrl),
       ...(titleBlock ? { user_title: stripTags(titleBlock) } : {}),
       ...(banners.length ? { banners } : {}),
     },
@@ -819,8 +837,7 @@ function parseConversationMessagePart(part) {
   const nameInner = /<a\b[^>]*data-user-id[^>]*>([\s\S]*?)<\/a>/i.exec(nameBlock)?.[0] || nameBlock;
   const user_id = Number(attr(nameInner, 'data-user-id')) || 0;
   const username = stripTags(nameBlock) || dataAuthor;
-  const avatarTag = /<div class="message-avatar[\s\S]{0,1200}?<img\b[^>]*>/i.exec(part)?.[0] || '';
-  const avatarUrl = attr(avatarTag, 'src');
+  const avatarUrl = parseAuthorAvatar(part);
   const titleBlock = /<h5 class="userTitle message-userTitle"[^>]*>([\s\S]*?)<\/h5>/.exec(part)?.[1] || '';
   const dateTag = /<time\b[^>]*>/i.exec(part)?.[0] || '';
   let parsedHtml = '';
@@ -844,7 +861,7 @@ function parseConversationMessagePart(part) {
     User: {
       user_id,
       username,
-      avatar_urls: avatarUrl ? { m: avatarUrl, l: avatarUrl, s: avatarUrl } : {},
+      avatar_urls: avatarUrls(avatarUrl),
       ...(titleBlock ? { user_title: stripTags(titleBlock) } : {}),
     },
   };
