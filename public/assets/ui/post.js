@@ -62,6 +62,16 @@ export function attachmentsBlockHtml(post) {
   </section>`;
 }
 
+// REST payloads carry member stats; scraped pages do not (voz's member pages are
+// Cloudflare-challenged), so drop the rows instead of printing 0 / —.
+function userStatsHtml(user) {
+  const rows = [];
+  if (user && user.message_count != null) rows.push(`<li><span>Bài viết</span><b>${num(user.message_count, 'thread')}</b></li>`);
+  if (user && user.reaction_score != null) rows.push(`<li><span>Điểm</span><b>${num(user.reaction_score, 'thread')}</b></li>`);
+  if (user && user.register_date) rows.push(`<li><span>Tham gia</span><b>${joinDate(user.register_date, 'thread')}</b></li>`);
+  return rows.length ? `<ul class="message-userStats">${rows.join('')}</ul>` : '';
+}
+
 // Conversation messages share the post layout but lack bookmark/reactions (API answers 403).
 function messageHtml(msg, conversation, page, { id = '', extraClass = '', extraStyle = '' } = {}) {
   const conv = conversation || {};
@@ -85,11 +95,7 @@ function messageHtml(msg, conversation, page, { id = '', extraClass = '', extraS
               <h4 class="message-name"><a class="username" data-member-id="${Number(user.user_id || msg.user_id)}" href="${userPath(user)}">${esc(msg.username)}</a></h4>
               <div class="message-userMeta">${user.user_title ? `<span class="userTitle">${esc(user.user_title)}</span>` : ''}${userBadges(user)}</div>
             </div>
-            <ul class="message-userStats">
-              <li><span>Bài viết</span><b>${num(user.message_count, 'thread')}</b></li>
-              <li><span>Điểm</span><b>${num(user.reaction_score, 'thread')}</b></li>
-              <li><span>Tham gia</span><b>${joinDate(user.register_date, 'thread')}</b></li>
-            </ul>
+            ${userStatsHtml(user)}
           </section>
         </div>
         <div class="message-cell message-cell--main">
@@ -157,11 +163,7 @@ export function postHtml(post, thread, page, kind = 'thread', { id = '', extraCl
               <h4 class="message-name"><a class="username" data-member-id="${Number(user.user_id || post.user_id)}" href="${userPath(user)}">${esc(post.username)}</a></h4>
               <div class="message-userMeta">${user.user_title ? `<span class="userTitle">${esc(user.user_title)}</span>` : ''}${userBadges(user)}</div>
             </div>
-            <ul class="message-userStats">
-              <li><span>Bài viết</span><b>${num(user.message_count, 'thread')}</b></li>
-              <li><span>Điểm</span><b>${num(user.reaction_score, 'thread')}</b></li>
-              <li><span>Tham gia</span><b>${joinDate(user.register_date, 'thread')}</b></li>
-            </ul>
+            ${userStatsHtml(user)}
           </section>
         </div>
         <div class="message-cell message-cell--main">
