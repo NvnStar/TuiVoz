@@ -121,7 +121,8 @@ function commentHtml(comment) {
     </div>`;
 }
 
-// Wall comment box (voz shows it under every profile post when the viewer can comment).
+// Wall comment box: a one-line placeholder per post until focused, then the same rich
+// editor (toolbar + smilies + BBCode) the thread quick reply uses.
 function commentFormHtml(post) {
   if (!state.loggedIn || post.can_comment === false) return '';
   const pid = Number(post.profile_post_id);
@@ -132,10 +133,13 @@ function commentFormHtml(post) {
           <div class="comment-main">
             <div class="comment-content">
               <div class="comment-contentWrapper">
-                <textarea class="input js-pp-comment-input" name="message" rows="1" placeholder="Viết bình luận…" aria-label="Viết bình luận"></textarea>
+                <div class="editorPlaceholder js-pp-comment-placeholder">
+                  <div class="editorPlaceholder-editor is-hidden"></div>
+                  <div class="editorPlaceholder-placeholder"><div class="input"><span class="u-muted">Viết bình luận…</span></div></div>
+                </div>
               </div>
             </div>
-            <div class="formButtonGroup formButtonGroup--simple">
+            <div class="formButtonGroup formButtonGroup--simple" hidden>
               <div class="formButtonGroup-primary"><button type="submit" class="button button--primary button--small"><span class="button-text">Đăng bình luận</span></button></div>
             </div>
           </div>
@@ -342,18 +346,50 @@ function wireWallComments(root = app) {
     });
   });
   root.querySelectorAll('.js-pp-comment-form').forEach((form) => {
+    const postId = Number(form.dataset.post) || 0;
+    const holder = form.querySelector('.js-pp-comment-placeholder');
+    const editorSlot = holder?.querySelector('.editorPlaceholder-editor');
+    const hint = holder?.querySelector('.editorPlaceholder-placeholder');
+    const buttons = form.querySelector('.formButtonGroup');
+    const inputId = `pp-comment-${postId}`;
+    const input = () => document.getElementById(inputId);
+    const collapse = () => {
+      holder?.classList.remove('is-expanded');
+      editorSlot?.classList.add('is-hidden');
+      hint?.classList.remove('is-hidden');
+      if (buttons) buttons.hidden = true;
+    };
+    const expand = () => {
+      if (!holder || !editorSlot) return;
+      // Mount lazily: 20 posts per page would otherwise wire 20 editors up front.
+      if (!editorSlot.querySelector('.rich-editor')) {
+        editorSlot.innerHTML = editorHtml(inputId, '', 'Viết bình luận…');
+        wireEditor(editorSlot);
+      }
+      holder.classList.add('is-expanded');
+      editorSlot.classList.remove('is-hidden');
+      hint?.classList.add('is-hidden');
+      if (buttons) buttons.hidden = false;
+      (editorSlot.querySelector('.editor-visual') || input())?.focus?.();
+    };
+    hint?.addEventListener('click', expand);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const postId = Number(form.dataset.post) || 0;
-      const input = form.querySelector('.js-pp-comment-input');
-      const message = input.value.trim();
-      if (!message) return toast('Nội dung bình luận trống', true);
+      const field = input();
+      const message = (field?.value || '').trim();
+      if (!message) {
+        expand();
+        return toast('Nội dung bình luận trống', true);
+      }
       const submit = form.querySelector('[type=submit]');
       submit.disabled = true;
       try {
         const res = await api.createProfilePostComment(postId, message);
         const comment = res.comment || res.profile_post_comment || res;
-        input.value = '';
+        if (field) clearEditorDraft(field);
+        // Drop the mounted editor so the next click starts from an empty box, then collapse.
+        if (editorSlot) editorSlot.innerHTML = '';
+        collapse();
         const row = form.closest('.js-ppCommentRow');
         if (comment?.profile_post_comment_id && row) {
           row.insertAdjacentHTML('beforebegin', commentHtml(comment));
