@@ -1307,7 +1307,9 @@ async function writeDoc(site, path, jar) {
 async function writePost(site, path, payload, jar, referer) {
   const headers = {
     'User-Agent': BROWSER_UA,
-    'Content-Type': 'application/json; charset=utf-8',
+    // Exactly this: with "application/json; charset=utf-8" XenForo ignores the
+    // JSON body (message/_xfToken/_xfResponseType all read as empty) and answers HTML.
+    'Content-Type': 'application/json',
     Origin: site,
     Referer: referer || `${site}/`,
     ...XHR_HEADERS,
@@ -1326,9 +1328,26 @@ async function writePost(site, path, payload, jar, referer) {
   }
 }
 
+// XF's non-ajax error page: last blockMessage outside <noscript>.
+function htmlErrorText(text) {
+  const clean = String(text || '').replace(/<noscript[\s\S]*?<\/noscript>/gi, '');
+  const all = [...clean.matchAll(/class="blockMessage[^"]*"[^>]*>([\s\S]*?)<\/div>/g)]
+    .map((m) => stripTags(m[1]).replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  return all.length ? all[all.length - 1].slice(0, 200) : '';
+}
+
 // XF answers ajax errors as {errors: [...] | {message}} or {errorHtml: {content}}.
 function writeError(result) {
   const j = result && result.json;
+  if (!j && result && !result.ok) {
+    const fromHtml = htmlErrorText(result.text);
+    if (fromHtml) return fromHtml;
+  }
+  if (!j && result && result.ok && /<html/i.test(result.text || '')) {
+    const fromHtml = htmlErrorText(result.text);
+    if (fromHtml) return fromHtml;
+  }
   if (j && typeof j === 'object') {
     const errors = j.errors;
     if (Array.isArray(errors) && errors.length) return stripTags(errors[0]);
