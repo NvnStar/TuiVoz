@@ -1228,15 +1228,317 @@ function challengeOrFail(res, request) {
   return null;
 }
 
+
+// ── Scrape writes: reply, reaction, direct message ───────────────────────────
+
+// Cloudflare's bot check blocks non-GET requests from a plain fetch unless the
+// browser's Origin + sec-fetch-* headers are sent; voz then answers 403 text/plain.
+const XHR_HEADERS = {
+  'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+  'sec-ch-ua-mobile': '?0',
+  'sec-ch-ua-platform': '"Windows"',
+  'sec-fetch-dest': 'empty',
+  'sec-fetch-mode': 'cors',
+  'sec-fetch-site': 'same-origin',
+  'X-Requested-With': 'XMLHttpRequest',
+  Accept: 'application/json',
+  'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+};
+
+function cookieJarFrom(request) {
+  const jar = new Map();
+  for (const part of forumCookieHeader(request).split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0) jar.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+  }
+  return jar;
+}
+
+// voz rotates xf_session/xf_csrf on every response; a write must send back the
+// pair that came with the page whose _xfToken it uses.
+function absorbSetCookies(res, jar) {
+  const lines = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  for (const line of lines) {
+    const pair = String(line).split(';')[0];
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    if (/^(?:xf_[a-z0-9_]+|voz_m)$/i.test(name)) jar.set(name, pair.slice(eq + 1).trim());
+  }
+}
+
+function jarHeader(jar) {
+  return [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
+}
+
+function xfTokenFrom(html) {
+  const m = /name="_xfToken"\s+value="([^"]+)"/.exec(html)
+    || /csrf:\s*'([^']+)'/.exec(html)
+    || /"csrf"\s*:\s*"([^"]+)"/.exec(html);
+  return m ? decodeEntities(m[1]) : '';
+}
+
+async function writeDoc(site, path, jar) {
+  const headers = {
+    'User-Agent': BROWSER_UA,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+    Referer: `${site}/`,
+    'sec-ch-ua': XHR_HEADERS['sec-ch-ua'],
+    'sec-ch-ua-mobile': XHR_HEADERS['sec-ch-ua-mobile'],
+    'sec-ch-ua-platform': XHR_HEADERS['sec-ch-ua-platform'],
+    'sec-fetch-dest': 'document',
+    'sec-fetch-mode': 'navigate',
+    'sec-fetch-site': 'same-origin',
+    'Upgrade-Insecure-Requests': '1',
+  };
+  const cookie = jarHeader(jar);
+  if (cookie) headers.Cookie = cookie;
+  try {
+    const res = await fetch(`${site}${path}`, { headers, redirect: 'follow' });
+    const text = await res.text();
+    absorbSetCookies(res, jar);
+    return { ok: res.ok, status: res.status, text, url: res.url || `${site}${path}` };
+  } catch {
+    return { ok: false, status: 502, text: '', url: `${site}${path}` };
+  }
+}
+
+async function writePost(site, path, payload, jar, referer) {
+  const headers = {
+    'User-Agent': BROWSER_UA,
+    'Content-Type': 'application/json; charset=utf-8',
+    Origin: site,
+    Referer: referer || `${site}/`,
+    ...XHR_HEADERS,
+  };
+  const cookie = jarHeader(jar);
+  if (cookie) headers.Cookie = cookie;
+  try {
+    const res = await fetch(`${site}${path}`, { method: 'POST', headers, body: JSON.stringify(payload), redirect: 'manual' });
+    const text = await res.text();
+    absorbSetCookies(res, jar);
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    return { ok: res.ok, status: res.status, text, json, location: res.headers.get('location') || '' };
+  } catch {
+    return { ok: false, status: 502, text: '', json: null, location: '' };
+  }
+}
+
+// XF answers ajax errors as {errors: [...] | {message}} or {errorHtml: {content}}.
+function writeError(result) {
+  const j = result && result.json;
+  if (j && typeof j === 'object') {
+    const errors = j.errors;
+    if (Array.isArray(errors) && errors.length) return stripTags(errors[0]);
+    if (errors && typeof errors === 'object') {
+      const first = Object.values(errors).find((v) => typeof v === 'string' && v);
+      if (first) return stripTags(first);
+    }
+    if (typeof errors === 'string' && errors) return stripTags(errors);
+    if (j.errorHtml && typeof j.errorHtml === 'object') {
+      const text = stripTags(j.errorHtml.content || '');
+      if (text) return text.slice(0, 200);
+    }
+  }
+  if (!result || result.ok) return '';
+  if (result.status === 403) return 'voz.vn từ chối thao tác này (403).';
+  return `voz.vn trả về HTTP ${result.status || 502}.`;
+}
+
+function writeFailure(result, message) {
+  if (/cookies are required|security error|must be logged in/i.test(message)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để thực hiện thao tác này.');
+  }
+  const status = result && result.status && result.status !== 200 ? result.status : 400;
+  return fail(status, 'scrape_write_failed', message);
+}
+
+// The quick reply form carries both the slugged action and the CSRF token.
+function quickReplyAction(html) {
+  let action = '';
+  for (const m of String(html).matchAll(/<form\b[^>]*action="([^"]*\/add-reply)"[^>]*>/gi)) {
+    const tag = m[0];
+    if (/js-quickReply|quick-reply/.test(tag)) return decodeEntities(m[1]);
+    if (!action) action = decodeEntities(m[1]);
+  }
+  return action;
+}
+
+// POST /posts/ — reply to a thread through its quick reply form.
+async function scrapeReply({ site, request, threadId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để trả lời.');
+  }
+  const message = String(body?.message ?? '');
+  if (!message.trim()) return fail(400, 'empty_message', 'Nội dung trả lời trống.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/t/${threadId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  if (/\/login(\/|\?|$)/.test(page.url || '')) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để trả lời.');
+  }
+  const action = quickReplyAction(page.text);
+  const token = xfTokenFrom(page.text);
+  if (!action || !token) {
+    return fail(403, 'scrape_write_denied', 'Chủ đề này không cho trả lời (đã khoá hoặc tài khoản thiếu quyền).');
+  }
+  const payload = {
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: new URL(page.url).pathname,
+  };
+  const res = await writePost(site, action, payload, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  const target = String(res.json?.redirect || res.json?._redirect || res.location || '');
+  let postId = Number((/#?post-(\d+)/.exec(target) || [])[1] || 0);
+  if (!postId && res.json?.html) {
+    const ids = [...String(res.json.html).matchAll(/data-content="post-(\d+)"/g)].map((mm) => Number(mm[1]));
+    if (ids.length) postId = Math.max(...ids);
+  }
+  if (!postId) {
+    // XF may answer {status:'ok'} without html/redirect: take the thread's newest post if fresh.
+    const fresh = await writeDoc(site, `/t/${threadId}/`, jar);
+    const lastPage = Number(parseThread(fresh.text, threadId).pagination?.last_page) || 1;
+    const tailDoc = lastPage > 1 ? await writeDoc(site, `/t/${threadId}/page-${lastPage}`, jar) : fresh;
+    const tail = parseThread(tailDoc.text, threadId).posts;
+    const newest = tail[tail.length - 1] || null;
+    if (newest && newest.post_date && Math.floor(Date.now() / 1000) - Number(newest.post_date) < 600) postId = newest.post_id;
+  }
+  if (!postId) return fail(502, 'scrape_write_failed', 'voz.vn đã nhận trả lời nhưng không đọc được bài mới.');
+  const back = await writeDoc(site, `/posts/${postId}/`, jar);
+  const threadFromUrl = Number(/\/t\/(?:[^/"]*\.)?(\d+)/.exec(back.url || '')?.[1]) || threadId;
+  const parsed = parseThread(back.text, threadFromUrl);
+  const post = parsed.posts.find((p) => p.post_id === postId) || null;
+  if (!post) return fail(502, 'scrape_write_failed', 'Đã gửi trả lời nhưng không đọc lại được bài mới.');
+  return { ok: true, status: 200, payload: { post, pagination: parsed.pagination } };
+}
+
+// POST /posts/{id}/react — voz's reaction endpoint (POST /p/{id}/react?reaction_id=N).
+async function scrapeReact({ site, request, postId, body, query }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để thả cảm xúc.');
+  }
+  const reactionId = Number(body?.reaction_id ?? query?.reaction_id) || 0;
+  if (!reactionId) return fail(400, 'missing_reaction', 'Thiếu reaction_id.');
+  const jar = cookieJarFrom(request);
+  const home = await writeDoc(site, '/', jar);
+  const bad = challengeOrFail(home, request);
+  if (bad) return bad;
+  const token = xfTokenFrom(home.text);
+  if (!token) return fail(502, 'scrape_write_failed', 'Không lấy được mã CSRF của voz.vn.');
+  const res = await writePost(site, `/p/${postId}/react?reaction_id=${reactionId}`, {
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: '/',
+  }, jar, `${site}/`);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  if (!res.json || typeof res.json !== 'object') {
+    return fail(502, 'scrape_write_failed', 'voz.vn không trả về kết quả cảm xúc (có thể bị Cloudflare chặn).');
+  }
+  // Picking the same reaction again removes it; XF then answers reactionId 0.
+  const newReactionId = Number(res.json.reactionId) || 0;
+  return {
+    ok: true,
+    status: 200,
+    payload: {
+      success: true,
+      action: newReactionId > 0 ? 'insert' : 'delete',
+      reaction_id: newReactionId,
+      post_id: postId,
+    },
+  };
+}
+
+// POST /conversation-messages/ — reply inside a direct message conversation.
+async function scrapeConversationReply({ site, request, conversationId, body }) {
+  if (!hasForumSession(request)) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để gửi tin nhắn.');
+  }
+  const message = String(body?.message ?? '');
+  if (!message.trim()) return fail(400, 'empty_message', 'Nội dung tin nhắn trống.');
+  const jar = cookieJarFrom(request);
+  const page = await writeDoc(site, `/direct-messages/${conversationId}/`, jar);
+  const bad = challengeOrFail(page, request);
+  if (bad) return bad;
+  if (/\/login(\/|\?|$)/.test(page.url || '')) {
+    return fail(401, 'scrape_login_required', 'Cần đăng nhập voz qua /forum/login/ để gửi tin nhắn.');
+  }
+  const action = quickReplyAction(page.text);
+  const token = xfTokenFrom(page.text);
+  if (!action || !token) return fail(403, 'scrape_write_denied', 'Hội thoại này không cho trả lời.');
+  const payload = {
+    message,
+    _xfToken: token,
+    _xfResponseType: 'json',
+    _xfWithData: 1,
+    _xfRequestUri: new URL(page.url).pathname,
+  };
+  const res = await writePost(site, action, payload, jar, page.url);
+  const err = writeError(res);
+  if (err) return writeFailure(res, err);
+  const inserted = String(res.json?.html || '');
+  const ids = [...inserted.matchAll(/(?:convMessage-|data-content="message-)(\d+)/g)].map((mm) => Number(mm[1]));
+  const messageId = ids.length ? Math.max(...ids) : 0;
+  // Read the conversation back (last page) for the stored message object.
+  let back = await writeDoc(site, `/direct-messages/${conversationId}/`, jar);
+  let parsed = parseConversation(back.text, conversationId);
+  const lastPage = Number(parsed.pagination?.last_page) || 1;
+  if (lastPage > 1) {
+    back = await writeDoc(site, `/direct-messages/${conversationId}/page-${lastPage}`, jar);
+    parsed = parseConversation(back.text, conversationId);
+  }
+  const stored = (messageId && parsed.messages.find((msg) => msg.message_id === messageId))
+    || parsed.messages[parsed.messages.length - 1]
+    || null;
+  if (!stored) return fail(502, 'scrape_write_failed', 'Đã gửi tin nhắn nhưng không đọc lại được.');
+  return { ok: true, status: 200, payload: { message: stored, pagination: parsed.pagination } };
+}
+
+function scrapeWrite({ request, site, path, body, query }) {
+  let m = null;
+  if (path === '/posts/') {
+    const threadId = Number(body?.thread_id) || 0;
+    if (!threadId) return Promise.resolve(fail(400, 'missing_thread', 'Thiếu thread_id.'));
+    return scrapeReply({ site, request, threadId, body });
+  }
+  if ((m = /^\/posts\/(\d+)\/react\/$/.exec(path))) {
+    return scrapeReact({ site, request, postId: Number(m[1]), body: body || {}, query });
+  }
+  if (path === '/conversation-messages/') {
+    const conversationId = Number(body?.conversation_id) || 0;
+    if (!conversationId) return Promise.resolve(fail(400, 'missing_conversation', 'Thiếu conversation_id.'));
+    return scrapeConversationReply({ site, request, conversationId, body });
+  }
+  return null;
+}
+
 // Normalise "/threads/123?x=1" + query object into a voz HTML path.
-export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn', method = 'GET' }) {
+export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn', method = 'GET', body = null, forumCookie = '' }) {
   const verb = String(method || 'GET').toUpperCase();
-  if (verb !== 'GET' && verb !== 'HEAD') {
-    return fail(503, 'scrape_read_only', 'Chế độ cào HTML chỉ đọc được dữ liệu; REST API voz.vn đang bị chặn.');
+  // A stored forum cookie (app session) stands in when the request carries none.
+  if (forumCookie && request && !(request.headers.get('x-forum-cookie') || '').trim()) {
+    const headers = new Headers(request.headers);
+    headers.set('x-forum-cookie', forumCookie);
+    request = { headers };
   }
   const raw = String(xfPath || '/').split('?')[0].replace(/\/+$/, '') || '';
   const path = `${raw}/`;
   const page = Math.max(1, Number(query?.page) || 1);
+  if (verb !== 'GET' && verb !== 'HEAD') {
+    if (verb === 'POST') {
+      const written = await scrapeWrite({ request, site, path, body, query });
+      if (written) return written;
+    }
+    return fail(503, 'scrape_read_only', 'Chế độ cào HTML chỉ đọc được dữ liệu; REST API voz.vn đang bị chặn.');
+  }
 
   // /nodes/
   if (path === '/nodes/') {

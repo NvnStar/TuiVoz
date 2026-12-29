@@ -634,11 +634,41 @@ async function handleProxy(request, url, session) {
     for (const [name, value] of Object.entries(sourceHeaders(source))) headers.set(name, value);
     return headers;
   };
-  const scrapeProxy = () => scrapeCall({ request, xfPath: sub, query: queryFromSearch(url.search), site: SITE, method });
+  // Scrape fallback: writes arrive urlencoded (web SPA) or JSON (native clients).
+  const proxyBody = () => {
+    if (!bodyBuffer || !bodyBuffer.byteLength) return null;
+    const type = (request.headers.get('content-type') || '').toLowerCase();
+    const text = new TextDecoder().decode(bodyBuffer);
+    if (type.includes('application/json')) {
+      try { return JSON.parse(text); } catch { return null; }
+    }
+    if (type.includes('application/x-www-form-urlencoded')) {
+      const out = {};
+      for (const [key, value] of new URLSearchParams(text).entries()) {
+        if (key.endsWith('[]')) {
+          const name = key.slice(0, -2);
+          out[name] = Array.isArray(out[name]) ? [...out[name], value] : [value];
+        } else {
+          out[key] = value;
+        }
+      }
+      return out;
+    }
+    return null;
+  };
+  const scrapeProxy = async () => scrapeCall({
+    request,
+    xfPath: sub,
+    query: queryFromSearch(url.search),
+    site: SITE,
+    method,
+    body: proxyBody(),
+  });
   const respondScraped = (scraped) => {
     const headers = withSource(sessionHeaders(new Headers()), 'scrape');
     headers.set('Content-Type', 'application/json; charset=utf-8');
-    headers.set('Cache-Control', scraped.ok ? 'private, max-age=60' : 'private, no-store, max-age=0');
+    // Only reads are cacheable; a scraped write reply must never be replayed.
+    headers.set('Cache-Control', scraped.ok && method === 'GET' ? 'private, max-age=60' : 'private, no-store, max-age=0');
     return new Response(JSON.stringify(scraped.payload ?? null), { status: scraped.status || (scraped.ok ? 200 : 502), headers });
   };
 
@@ -750,6 +780,7 @@ function v1Context() {
     activeTokens,
     refreshTokens,
     fetchMe,
+    scrapeMe,
     exchangeCode,
     upsertAccount,
     slimIdentity,

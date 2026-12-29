@@ -21,7 +21,15 @@ function forumCookieHeader(request) {
 }
 
 function hasForumSession(request) {
-  return /(?:^|;\s*)xf_session=/i.test(forumCookieHeader(request));
+  // xf_user (remember-me) alone is a valid forum session, same as _scrape.js.
+  return /(?:^|;\s*)xf_(?:session|user)=/i.test(forumCookieHeader(request));
+}
+
+// Forum cookie kept inside the app session (set when scrape login converted
+// an OAuth code exchange); used when a request carries no cookie header.
+function sessionForumCookie(session) {
+  const acc = session?.accounts?.[session?.active];
+  return acc && typeof acc.forumCookie === 'string' ? acc.forumCookie : '';
 }
 
 function cookieValue(request, name) {
@@ -239,9 +247,17 @@ async function callXf(ctx, session, xfPath, { method = 'GET', query, body, json,
   const qs = encodeQuery(query).toString();
   const target = `${ctx.API_BASE}${xfPath}${qs ? `?${qs}` : ''}`;
   const transport = resolveTransport(request);
-  if (!transport.rest) {
-    return scrapeCall({ request, xfPath, query, site: ctx.SITE, method });
-  }
+  // Scrape fallback keeps the write body and the session's stored forum cookie.
+  const scrapeHere = () => scrapeCall({
+    request,
+    xfPath,
+    query,
+    site: ctx.SITE,
+    method,
+    body: json !== undefined ? json : (body !== undefined ? body : null),
+    forumCookie: sessionForumCookie(session),
+  });
+  if (!transport.rest) return scrapeHere();
   let payloadBody;
   let payloadType = null;
   if (rawBody !== undefined) {
@@ -276,7 +292,7 @@ async function callXf(ctx, session, xfPath, { method = 'GET', query, body, json,
   } catch (err) {
     if (transport.mode === 'auto') {
       noteRestFailure('transient', 502);
-      return scrapeCall({ request, xfPath, query, site: ctx.SITE, method });
+      return scrapeHere();
     }
     return { ok: false, status: 502, payload: { error: 'upstream_unreachable', detail: String(err?.message || err) } };
   }
@@ -292,7 +308,7 @@ async function callXf(ctx, session, xfPath, { method = 'GET', query, body, json,
       } catch (err) {
         if (transport.mode === 'auto') {
           noteRestFailure('transient', 502);
-          return scrapeCall({ request, xfPath, query, site: ctx.SITE, method });
+          return scrapeHere();
         }
         return { ok: false, status: 502, payload: { error: 'upstream_unreachable', detail: String(err?.message || err) } };
       }
@@ -308,7 +324,7 @@ async function callXf(ctx, session, xfPath, { method = 'GET', query, body, json,
   if (!upstream.ok) {
     const kind = noteRestResponse(upstream.status, text);
     if (transport.mode === 'auto' && kind) {
-      return scrapeCall({ request, xfPath, query, site: ctx.SITE, method });
+      return scrapeHere();
     }
     return { ok: false, status: upstream.status, payload, source: 'rest' };
   }
@@ -507,7 +523,26 @@ export async function handleV1(request, url, ctx) {
     const verifier = String(body.verifier || '').trim();
     if (!code || !verifier) return fail(400, 'missing_code_or_verifier', 'Thiếu code hoặc verifier.');
     const result = await ctx.exchangeCode(code, verifier);
-    if (result.error) return fail(400, result.error, 'Đổi code lấy token thất bại.', result.detail);
+    if (result.error) {
+      // voz's /api/oauth2/token is blocked with the rest of /api: adopt the forum
+      // session the login WebView already holds (app sends it as X-Forum-Cookie).
+      const forumMe = await ctx.scrapeMe(request, null);
+      if (forumMe && forumMe.user_id > 0) {
+        const next = session || { active: null, accounts: {} };
+        if (!next.accounts[forumMe.user_id] && Object.keys(next.accounts).length >= ctx.MAX_ACCOUNTS) {
+          return fail(400, 'too_many_accounts', `Tối đa ${ctx.MAX_ACCOUNTS} tài khoản.`);
+        }
+        ctx.upsertAccount(next, forumMe.user_id, { forumOnly: true, forumCookie: forumCookieHeader(request) }, forumMe);
+        next.active = String(forumMe.user_id);
+        session = next;
+        return finish(
+          { token: ctx.sessionToken(next), me: forumMe, accounts: accountList(ctx, next), forumSession: true },
+          200,
+          ctx.sessionFitsCookie(next) ? { 'Set-Cookie': ctx.sessionCookie(next) } : null,
+        );
+      }
+      return fail(400, result.error, 'Đổi code lấy token thất bại.', result.detail);
+    }
     const me = await ctx.fetchMe(result.tokens, request, null);
     if (!me || !me.user_id) return fail(400, 'exchange_failed', 'Không đọc được thông tin tài khoản sau khi đổi token.');
     const next = session || { active: null, accounts: {} };

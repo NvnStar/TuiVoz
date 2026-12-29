@@ -117,9 +117,9 @@ export function resolveTransport(request) {
 }
 
 // Scrape an XF path into an XF-REST-shaped result (never throws).
-export async function scrapeCall({ request, xfPath, query, site = 'https://voz.vn', method = 'GET' }) {
+export async function scrapeCall({ request, xfPath, query, site = 'https://voz.vn', method = 'GET', body = null, forumCookie = '' }) {
   try {
-    const res = await scrapeXf({ request, xfPath, query, site, method });
+    const res = await scrapeXf({ request, xfPath, query, site, method, body, forumCookie });
     return { ...res, source: 'scrape' };
   } catch (err) {
     return {
