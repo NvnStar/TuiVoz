@@ -534,6 +534,21 @@ function parseAuthorAvatar(part) {
   return /^https?:\/\//i.test(src) ? src : '';
 }
 
+// Member signature: voz renders it as <aside class="message-signature"><div class="bbWrapper">…
+// (HTML). REST payloads carry BBCode in user.signature instead, so expose the rendered
+// HTML as user.signature_html; the web client sanitises and shows it as-is.
+function parseAuthorSignature(part) {
+  const at = part.indexOf('class="message-signature');
+  if (at < 0) return '';
+  const open = part.lastIndexOf('<aside', at);
+  const span = open >= 0 ? elementSpan(part, open, 'aside') : null;
+  if (!span) return '';
+  const inner = span.inner.trim();
+  if (!inner) return '';
+  const body = /<div class="bbWrapper">([\s\S]*)<\/div>\s*$/.exec(inner);
+  return rewritePostImages(body ? body[1].trim() : inner);
+}
+
 // voz forum HTML renders [QUOTE] as <blockquote class="bbCodeBlock bbCodeBlock--quote"> with a
 // .bbCodeBlock-title row and .bbCodeBlock-expandContent; TuiVoz web + Android expect the
 // XenForo API shape: <blockquote class="xfBb-quote" data-name="…"> with a lead quote-source link.
@@ -691,6 +706,7 @@ function parsePostPart(part) {
   const ownReaction = /class="reaction[^"]*has-reaction[^"]*"[^>]*data-reaction-id="(\d+)"/.exec(part);
   const lastEdit = /message-lastEdit[\s\S]{0,400}?<time\b[^>]*>/i.exec(part)?.[0] || '';
   const last_edit_date = lastEdit ? timeFromTag(/<time\b[^>]*>/i.exec(lastEdit)?.[0] || '') : 0;
+  const signatureHtml = parseAuthorSignature(part);
 
   return {
     post_id,
@@ -716,6 +732,7 @@ function parsePostPart(part) {
       avatar_urls: avatarUrls(avatarUrl),
       ...(titleBlock ? { user_title: stripTags(titleBlock) } : {}),
       ...(banners.length ? { banners } : {}),
+      ...(signatureHtml ? { signature_html: signatureHtml } : {}),
     },
   };
 }
@@ -847,6 +864,7 @@ function parseConversationMessagePart(part) {
     if (wrap >= 0) parsedHtml = normalizeQuotes(rewritePostImages(balancedDiv(part, wrap)));
   }
   const lastEdit = /message-lastEdit[\s\S]{0,400}?<time\b[^>]*>/i.exec(part)?.[0] || '';
+  const signatureHtml = parseAuthorSignature(part);
   return {
     message_id,
     conversation_id: 0,
@@ -863,6 +881,7 @@ function parseConversationMessagePart(part) {
       username,
       avatar_urls: avatarUrls(avatarUrl),
       ...(titleBlock ? { user_title: stripTags(titleBlock) } : {}),
+      ...(signatureHtml ? { signature_html: signatureHtml } : {}),
     },
   };
 }

@@ -72,6 +72,16 @@ function userStatsHtml(user) {
   return rows.length ? `<ul class="message-userStats">${rows.join('')}</ul>` : '';
 }
 
+// REST users carry BBCode in user.signature; scraped pages give rendered HTML in
+// user.signature_html (voz's HTML view already expanded the signature).
+function signatureBlockHtml(user) {
+  const html = user?.signature_html
+    ? sanitizeHtml(user.signature_html, null, { groupImages: false })
+    : (user?.signature ? sanitizeHtml(signatureHtml(user.signature), null, { groupImages: false }) : '');
+  if (!html) return '';
+  return `<div class="message-signature bbWrapper is-collapsed">${html}</div><button type="button" class="signature-toggle" hidden aria-expanded="false">Xem thêm</button>`;
+}
+
 // Conversation messages share the post layout but lack bookmark/reactions (API answers 403).
 function messageHtml(msg, conversation, page, { id = '', extraClass = '', extraStyle = '' } = {}) {
   const conv = conversation || {};
@@ -112,7 +122,7 @@ function messageHtml(msg, conversation, page, { id = '', extraClass = '', extraS
                 <article class="message-body bbWrapper">${sanitizeHtml(msg.message_parsed || esc(msg.message), msg.message)}</article>
                 ${attachmentsBlockHtml(msg)}
               </div>
-              ${user.signature ? `<div class="message-signature bbWrapper is-collapsed">${sanitizeHtml(signatureHtml(user.signature), null, { groupImages: false })}</div><button type="button" class="signature-toggle" hidden aria-expanded="false">Xem thêm</button>` : ''}
+              ${signatureBlockHtml(user)}
               <footer class="message-footer">
                 <div class="message-actionBar actionBar">
                   <div class="actionBar-set actionBar-set--left">${ownerActions}</div>
@@ -183,7 +193,7 @@ export function postHtml(post, thread, page, kind = 'thread', { id = '', extraCl
                 <article class="message-body bbWrapper">${sanitizeHtml(post.message_parsed || esc(post.message), post.message)}</article>
                 ${attachmentsBlockHtml(post)}
               </div>
-              ${user.signature ? `<div class="message-signature bbWrapper is-collapsed">${sanitizeHtml(signatureHtml(user.signature), null, { groupImages: false })}</div><button type="button" class="signature-toggle" hidden aria-expanded="false">Xem thêm</button>` : ''}
+              ${signatureBlockHtml(user)}
               <footer class="message-footer">
                 <div class="message-actionBar actionBar">
                   <div class="actionBar-set actionBar-set--left">
