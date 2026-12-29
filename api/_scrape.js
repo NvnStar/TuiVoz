@@ -1153,6 +1153,47 @@ export function parseReactions() {
   return { reactions: REACTION_CATALOGUE.map((r) => ({ ...r })) };
 }
 
+// voz's REST /voz/smilies is blocked with the rest of /api; /help/smilies/ (public page)
+// lists the same catalog as a table: image + title + code spans.
+export function parseSmilies(html) {
+  const smilies = [];
+  for (const m of String(html || '').matchAll(/<tr class="dataList-row[^"]*">([\s\S]*?)<\/tr>/g)) {
+    const row = m[1];
+    const imgTag = /<img\b[^>]*>/i.exec(row)?.[0] || '';
+    if (!/\bsmilie\b/.test(attr(imgTag, 'class'))) continue;
+    const src = attr(imgTag, 'src');
+    if (!/^https?:\/\//i.test(src)) continue;
+    const srcset = attr(imgTag, 'srcset');
+    const twoX = /,\s*(\S+)\s+2x(?:,|$)/.exec(srcset)?.[1] || '';
+    const codes = [...row.matchAll(/class="smilieText">([^<]*)</g)]
+      .map((x) => decodeEntities(x[1]).trim())
+      .filter(Boolean);
+    if (!codes.length) {
+      const short = decodeEntities(attr(imgTag, 'data-shortname')).trim();
+      if (short) codes.push(short);
+    }
+    if (!codes.length) continue;
+    const title = stripTags(/class="dataList-mainRow"[^>]*>([\s\S]*?)<\/div>/.exec(row)?.[1] || '')
+      || decodeEntities(attr(imgTag, 'alt'));
+    smilies.push({
+      title,
+      image_url: decodeEntities(src),
+      image_url_2x: twoX ? decodeEntities(twoX) : '',
+      width: Number(attr(imgTag, 'width')) || 24,
+      height: Number(attr(imgTag, 'height')) || 24,
+      codes,
+    });
+  }
+  return { smilies };
+}
+
+// The help page rarely changes; keep the parsed catalog per isolate for a while.
+const SMILIE_CACHE = { t: 0, payload: null };
+const SMILIE_CACHE_TTL = 6 * 60 * 60 * 1000;
+function cachedSmilies() {
+  return SMILIE_CACHE.payload && Date.now() - SMILIE_CACHE.t < SMILIE_CACHE_TTL ? SMILIE_CACHE.payload : null;
+}
+
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 function fail(status, code, message, details) {
@@ -1212,6 +1253,20 @@ export async function scrapeXf({ request, xfPath, query, site = 'https://voz.vn'
 
   // /voz/reactions
   if (path === '/voz/reactions/') return { ok: true, status: 200, payload: parseReactions() };
+
+  // /voz/smilies — editor emoji picker + post smilie rendering catalog.
+  if (path === '/voz/smilies/') {
+    const cached = cachedSmilies();
+    if (cached) return { ok: true, status: 200, payload: cached };
+    const res = await fetchPage(site, request, '/help/smilies/');
+    const bad = challengeOrFail(res, request);
+    if (bad) return bad;
+    const payload = parseSmilies(res.text);
+    if (!payload.smilies.length) return fail(502, 'scrape_failed', 'Không đọc được danh sách emoji voz.');
+    SMILIE_CACHE.t = Date.now();
+    SMILIE_CACHE.payload = payload;
+    return { ok: true, status: 200, payload };
+  }
 
   // /voz/app-config — the SPA only reads maintenance out of it; voz's REST app-config is unreachable here.
   if (path === '/voz/app-config/') {
